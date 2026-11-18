@@ -156,12 +156,19 @@ async def test_real_mysql_session_dependency(
     async_mysql_session: AsyncSession,
 ) -> None:
     """真实请求可通过依赖执行 MySQL 查询。"""
+    timezone_result = await async_mysql_session.execute(
+        text("SELECT @@session.time_zone"),
+    )
+    assert timezone_result.scalar_one() == "+00:00"
+
     application = create_app(mysql_test_settings)
 
     async def probe(
         session: Annotated[AsyncSession, Depends(get_async_session)],
     ) -> dict[str, int]:
         result = await session.execute(text("SELECT 1"))
+        timezone = await session.execute(text("SELECT @@session.time_zone"))
+        assert timezone.scalar_one() == "+00:00"
         return {"value": result.scalar_one()}
 
     application.add_api_route("/db-probe", probe)

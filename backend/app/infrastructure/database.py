@@ -3,12 +3,15 @@
 from dataclasses import dataclass
 from typing import Self
 
+from sqlalchemy import event
 from sqlalchemy.ext.asyncio import (
     AsyncEngine,
     AsyncSession,
     async_sessionmaker,
     create_async_engine,
 )
+
+from app.infrastructure.mysql_timezone import set_mysql_session_timezone
 
 
 @dataclass(slots=True)
@@ -25,6 +28,11 @@ class AsyncDatabase:
             url,
             pool_pre_ping=True,
             pool_recycle=1800,
+        )
+        event.listen(
+            engine.sync_engine,
+            "connect",
+            set_mysql_session_timezone,
         )
         session_factory = async_sessionmaker(
             bind=engine,

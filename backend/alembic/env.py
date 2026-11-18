@@ -2,11 +2,12 @@
 
 from logging.config import fileConfig
 
-from sqlalchemy import create_engine, pool
+from sqlalchemy import create_engine, event, pool
 
 from alembic import context
 from app import models
 from app.config import load_settings
+from app.infrastructure.mysql_timezone import set_mysql_session_timezone
 
 config = context.config
 
@@ -41,6 +42,7 @@ def run_migrations_online() -> None:
         database_url,
         poolclass=pool.NullPool,
     )
+    event.listen(connectable, "connect", set_mysql_session_timezone)
 
     try:
         with connectable.connect() as connection:

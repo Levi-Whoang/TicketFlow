@@ -3,8 +3,10 @@
 from dataclasses import dataclass
 from typing import Self
 
-from sqlalchemy import Engine, create_engine
+from sqlalchemy import Engine, create_engine, event
 from sqlalchemy.orm import Session, sessionmaker
+
+from app.infrastructure.mysql_timezone import set_mysql_session_timezone
 
 
 @dataclass(slots=True)
@@ -22,6 +24,7 @@ class SyncDatabase:
             pool_pre_ping=True,
             pool_recycle=1800,
         )
+        event.listen(engine, "connect", set_mysql_session_timezone)
         session_factory = sessionmaker(
             bind=engine,
             class_=Session,
