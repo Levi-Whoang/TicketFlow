@@ -18,6 +18,8 @@
 
 `C-01` 已将 `USERS`、`ROLES` 和 `USER_ROLES` 落为 ORM 模型及 MySQL 迁移。用户与角色继承 `BaseModel`；关联表使用 `(user_id, role_id)` 复合主键并保存 `created_at`。数据库会话固定为 UTC，因此 MySQL 无时区 `DATETIME` 中的值按 UTC 解释。
 
+`C-02` 已采用 Argon2id 保存 `password_hash`。首次改密成功后会清除 `must_change_password` 并递增 `token_version`，令首次改密令牌立即失效。
+
 统一约定：
 
 1. 业务主键使用稳定的数值 ID，具体 `BIGINT` 或其它类型由模型任务确定。

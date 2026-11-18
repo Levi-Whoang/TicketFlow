@@ -95,6 +95,15 @@ async def test_http_error_shape() -> None:
     }
 
 
+async def test_unauthorized_http_error_includes_bearer_challenge() -> None:
+    response = http_exception_handler(
+        _request(),
+        StarletteHTTPException(status_code=401, detail="Unauthorized"),
+    )
+
+    assert response.headers["www-authenticate"] == "Bearer"
+
+
 async def test_unknown_path_uses_unified_response() -> None:
     """未知路径返回统一 404。"""
     transport = httpx.ASGITransport(app=create_app())

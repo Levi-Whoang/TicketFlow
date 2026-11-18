@@ -121,6 +121,7 @@ def _error_response(
     code: ErrorCode,
     message: str,
     details: list[dict[str, Any]] | None = None,
+    headers: dict[str, str] | None = None,
 ) -> JSONResponse:
     payload = ErrorResponse(
         error=ErrorInfo(
@@ -132,6 +133,7 @@ def _error_response(
     return JSONResponse(
         status_code=status_code,
         content=payload.model_dump(mode="json"),
+        headers=headers,
     )
 
 
@@ -144,6 +146,7 @@ def api_error_handler(_request: Request, exc: Exception) -> JSONResponse:
         exc.code,
         exc.message,
         exc.details,
+        {"WWW-Authenticate": "Bearer"} if exc.status_code == 401 else None,
     )
 
 
@@ -179,7 +182,8 @@ def http_exception_handler(
         raise exc
     message = HTTP_ERROR_MESSAGES.get(exc.status_code, str(exc.detail))
     code = HTTP_ERROR_CODES.get(exc.status_code, ErrorCode.INVALID_REQUEST)
-    return _error_response(exc.status_code, code, message)
+    headers = {"WWW-Authenticate": "Bearer"} if exc.status_code == 401 else None
+    return _error_response(exc.status_code, code, message, headers=headers)
 
 
 def register_exception_handlers(app: FastAPI) -> None:

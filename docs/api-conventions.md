@@ -264,6 +264,7 @@ WWW-Authenticate: Bearer
 
 管理员建号或重置密码后：
 
+- 密码以 Argon2id 哈希保存，长度为 12 至 128 个字符；明文密码不得写入数据库或响应。
 - 登录成功返回 `must_change_password=true`。
 - 令牌 `scope=password_change`，只能访问 `/api/v1/auth/change-password`。
 - 访问业务接口返回 403 `AUTHORIZATION_DENIED`。

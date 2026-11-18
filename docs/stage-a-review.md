@@ -9,7 +9,7 @@
 
 | 输入 | 用途 |
 | --- | --- |
-| [产品需求.md](../产品需求.md) | 核对业务范围、角色、状态、非功能要求 |
+| [产品需求.md](../md/产品需求.md) | 核对业务范围、角色、状态、非功能要求 |
 | [architecture.md](architecture.md) | 核对模块职责和异步/同步数据库边界 |
 | [data-model.md](data-model.md) | 核对实体、关系、唯一约束和写入集合 |
 | [state-machine.md](state-machine.md) | 核对状态、动作、角色和禁止路径 |
