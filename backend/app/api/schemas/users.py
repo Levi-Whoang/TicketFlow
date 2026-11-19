@@ -18,6 +18,12 @@ class UserCreateRequest(BaseModel):
     role_code: Literal["employee", "technician"]
 
 
+class UserStatusUpdateRequest(BaseModel):
+    """管理员启用或停用账号的请求。"""
+
+    is_active: bool
+
+
 class UserResponse(BaseModel):
     """不包含密码哈希的账号响应。"""
 

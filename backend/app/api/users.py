@@ -12,8 +12,9 @@ from app.api.schemas.users import (
     UserCreateRequest,
     UserListResponse,
     UserResponse,
+    UserStatusUpdateRequest,
 )
-from app.services.users import create_user, get_user, list_users
+from app.services.users import create_user, get_user, list_users, set_user_active
 
 router = APIRouter(
     prefix="/api/v1/users",
@@ -72,4 +73,19 @@ async def get_user_endpoint(
 ) -> UserResponse:
     """返回单个账号的安全字段和角色。"""
     user = await get_user(session, user_id)
+    return UserResponse.from_user(user)
+
+
+@router.patch(
+    "/{user_id}/status",
+    response_model=UserResponse,
+    summary="启用或停用账号",
+)
+async def set_user_status_endpoint(
+    user_id: int,
+    body: UserStatusUpdateRequest,
+    session: Annotated[AsyncSession, Depends(get_async_session)],
+) -> UserResponse:
+    """更新账号启用状态；停用会使所有现有令牌失效。"""
+    user = await set_user_active(session, user_id, is_active=body.is_active)
     return UserResponse.from_user(user)

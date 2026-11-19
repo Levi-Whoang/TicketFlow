@@ -70,3 +70,26 @@ async def get_user(session: AsyncSession, user_id: int) -> User:
     if user is None:
         raise ResourceNotFoundError("账号不存在")
     return user
+
+
+async def set_user_active(
+    session: AsyncSession,
+    user_id: int,
+    *,
+    is_active: bool,
+) -> User:
+    """启用或停用账号；停用时递增令牌版本以撤销现有令牌。"""
+    repository = UserRepository(session)
+    user = await repository.get_user(user_id)
+    if user is None:
+        raise ResourceNotFoundError("账号不存在")
+
+    if user.is_active and not is_active:
+        user.token_version += 1
+    user.is_active = is_active
+    await session.commit()
+
+    updated_user = await repository.get_user(user_id)
+    if updated_user is None:
+        raise RuntimeError("账号状态提交后未能重新读取")
+    return updated_user
