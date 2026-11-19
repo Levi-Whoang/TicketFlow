@@ -1,0 +1,75 @@
+"""管理员账号管理接口。"""
+
+from typing import Annotated
+
+from fastapi import APIRouter, Depends, Query, status
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.api.deps.auth import get_admin_user
+from app.api.deps.database import get_async_session
+from app.api.schemas.users import (
+    PaginationResponse,
+    UserCreateRequest,
+    UserListResponse,
+    UserResponse,
+)
+from app.services.users import create_user, get_user, list_users
+
+router = APIRouter(
+    prefix="/api/v1/users",
+    tags=["账号管理"],
+    dependencies=[Depends(get_admin_user)],
+)
+
+
+@router.post(
+    "",
+    response_model=UserResponse,
+    status_code=status.HTTP_201_CREATED,
+    summary="创建员工或技术人员账号",
+)
+async def create_user_endpoint(
+    body: UserCreateRequest,
+    session: Annotated[AsyncSession, Depends(get_async_session)],
+) -> UserResponse:
+    """创建账号并返回不含密码字段的资料。"""
+    user = await create_user(
+        session,
+        username=body.username,
+        email=str(body.email),
+        initial_password=body.initial_password.get_secret_value(),
+        role_code=body.role_code,
+    )
+    return UserResponse.from_user(user)
+
+
+@router.get(
+    "",
+    response_model=UserListResponse,
+    summary="分页查询账号",
+)
+async def list_users_endpoint(
+    session: Annotated[AsyncSession, Depends(get_async_session)],
+    page: Annotated[int, Query(ge=1)] = 1,
+    page_size: Annotated[int, Query(ge=1, le=100)] = 20,
+) -> UserListResponse:
+    """按固定排序分页返回账号资料。"""
+    users, total = await list_users(session, page=page, page_size=page_size)
+    return UserListResponse(
+        items=[UserResponse.from_user(user) for user in users],
+        pagination=PaginationResponse.create(page, page_size, total),
+    )
+
+
+@router.get(
+    "/{user_id}",
+    response_model=UserResponse,
+    summary="查询账号详情",
+)
+async def get_user_endpoint(
+    user_id: int,
+    session: Annotated[AsyncSession, Depends(get_async_session)],
+) -> UserResponse:
+    """返回单个账号的安全字段和角色。"""
+    user = await get_user(session, user_id)
+    return UserResponse.from_user(user)

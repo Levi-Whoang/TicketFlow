@@ -1,9 +1,9 @@
 """令牌作用域与首次改密访问限制。"""
 
 from app.core.errors import AuthorizationError
-from app.core.security.tokens import PASSWORD_CHANGE_SCOPE
+from app.core.security.tokens import API_SCOPE, PASSWORD_CHANGE_SCOPE
 
-API_SCOPE = "api"
+__all__ = ["API_SCOPE", "enforce_user_scope"]
 
 
 def enforce_user_scope(

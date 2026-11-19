@@ -77,6 +77,8 @@
 | `PUT` | `/api/v1/users/{user_id}/roles` | 设置用户角色集合 |
 | `POST` | `/api/v1/users/{user_id}/password-reset` | 管理员重置密码 |
 
+账号创建请求使用 `username`、`email`、`initial_password` 和 `role_code`；`role_code` 仅接受 `employee` 或 `technician`，技术人员同时获得员工基础角色。创建账号时 `must_change_password=true`。创建、列表和详情接口均要求有效 API 作用域令牌及管理员角色；响应只包含安全账号字段，不包含初始密码、密码哈希或内部令牌版本。
+
 ### 5.3 工单
 
 | 方法 | 路径 | 作用 |
