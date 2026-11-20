@@ -12,9 +12,16 @@ from app.api.schemas.users import (
     UserCreateRequest,
     UserListResponse,
     UserResponse,
+    UserRoleUpdateRequest,
     UserStatusUpdateRequest,
 )
-from app.services.users import create_user, get_user, list_users, set_user_active
+from app.services.users import (
+    create_user,
+    get_user,
+    list_users,
+    set_user_active,
+    set_user_roles,
+)
 
 router = APIRouter(
     prefix="/api/v1/users",
@@ -88,4 +95,19 @@ async def set_user_status_endpoint(
 ) -> UserResponse:
     """更新账号启用状态；停用会使所有现有令牌失效。"""
     user = await set_user_active(session, user_id, is_active=body.is_active)
+    return UserResponse.from_user(user)
+
+
+@router.put(
+    "/{user_id}/roles",
+    response_model=UserResponse,
+    summary="设置账号角色",
+)
+async def set_user_roles_endpoint(
+    user_id: int,
+    body: UserRoleUpdateRequest,
+    session: Annotated[AsyncSession, Depends(get_async_session)],
+) -> UserResponse:
+    """按请求设置角色，并始终保留员工基础角色。"""
+    user = await set_user_roles(session, user_id, role_codes=list(body.roles))
     return UserResponse.from_user(user)

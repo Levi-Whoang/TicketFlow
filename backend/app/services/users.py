@@ -2,7 +2,7 @@
 
 import asyncio
 
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -92,4 +92,33 @@ async def set_user_active(
     updated_user = await repository.get_user(user_id)
     if updated_user is None:
         raise RuntimeError("账号状态提交后未能重新读取")
+    return updated_user
+
+
+async def set_user_roles(
+    session: AsyncSession,
+    user_id: int,
+    *,
+    role_codes: list[str],
+) -> User:
+    """替换用户角色集合，并始终保留员工基础角色。"""
+    repository = UserRepository(session)
+    user = await repository.get_user(user_id)
+    if user is None:
+        raise ResourceNotFoundError("账号不存在")
+    if any(code not in BUILTIN_ROLE_DETAILS for code in role_codes):
+        raise ValueError("角色代码无效")
+
+    role_codes = sorted(set(role_codes) | {"employee"})
+    result = await session.scalars(select(Role).where(Role.code.in_(role_codes)))
+    roles = {role.code: role for role in result.all()}
+    if set(roles) != set(role_codes):
+        raise RuntimeError("RBAC 内置角色尚未初始化")
+    await session.execute(delete(UserRole).where(UserRole.user_id == user_id))
+    session.add_all(UserRole(user_id=user_id, role_id=roles[code].id) for code in role_codes)
+    await session.commit()
+    session.expire(user, ["user_roles"])
+    updated_user = await repository.get_user(user_id)
+    if updated_user is None:
+        raise RuntimeError("角色更新后未能重新读取账号")
     return updated_user

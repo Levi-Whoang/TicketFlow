@@ -79,6 +79,8 @@
 
 账号创建请求使用 `username`、`email`、`initial_password` 和 `role_code`；`role_code` 仅接受 `employee` 或 `technician`，技术人员同时获得员工基础角色。创建账号时 `must_change_password=true`。账号创建、列表、详情和启停接口均要求有效 API 作用域令牌及管理员角色；启停接口使用 `PATCH /api/v1/users/{user_id}/status` 和 `is_active` 布尔字段。停用时递增 `token_version`，启用时保留当前版本，确保停用前签发的令牌不能恢复。响应只包含安全账号字段，不包含初始密码、密码哈希或内部令牌版本。
 
+角色集合通过 `PUT /api/v1/users/{user_id}/roles` 设置，请求使用 `roles` 数组并只接受 `employee`、`technician` 和 `admin`。服务端始终补入 `employee` 基础角色；角色变更提交后，后续请求从数据库读取最新角色，不要求重新签发令牌。
+
 ### 5.3 工单
 
 | 方法 | 路径 | 作用 |

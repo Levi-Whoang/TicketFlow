@@ -24,6 +24,12 @@ class UserStatusUpdateRequest(BaseModel):
     is_active: bool
 
 
+class UserRoleUpdateRequest(BaseModel):
+    """设置账号角色集合的请求。"""
+
+    roles: list[Literal["employee", "technician", "admin"]]
+
+
 class UserResponse(BaseModel):
     """不包含密码哈希的账号响应。"""
 

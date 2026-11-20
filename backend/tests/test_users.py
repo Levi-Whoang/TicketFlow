@@ -129,6 +129,24 @@ async def test_admin_user_management_routes(
                     "/api/v1/users/999999999",
                     headers={"Authorization": f"Bearer {admin_token}"},
                 )
+                grant_roles = await client.put(
+                    f"/api/v1/users/{employee.id}/roles",
+                    headers={"Authorization": f"Bearer {admin_token}"},
+                    json={"roles": ["technician", "admin"]},
+                )
+                role_granted_request = await client.get(
+                    "/api/v1/users",
+                    headers={"Authorization": f"Bearer {employee_token}"},
+                )
+                revoke_roles = await client.put(
+                    f"/api/v1/users/{employee.id}/roles",
+                    headers={"Authorization": f"Bearer {admin_token}"},
+                    json={"roles": []},
+                )
+                role_revoked_request = await client.get(
+                    "/api/v1/users",
+                    headers={"Authorization": f"Bearer {employee_token}"},
+                )
     finally:
         application.dependency_overrides.clear()
 
@@ -155,3 +173,9 @@ async def test_admin_user_management_routes(
     assert detail.json()["username"] == "new-employee"
     assert detail.json()["created_at"].endswith("Z")
     assert missing.status_code == 404
+    assert grant_roles.status_code == 200
+    assert grant_roles.json()["roles"] == ["admin", "employee", "technician"]
+    assert role_granted_request.status_code == 200
+    assert revoke_roles.status_code == 200
+    assert revoke_roles.json()["roles"] == ["employee"]
+    assert role_revoked_request.status_code == 403
