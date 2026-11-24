@@ -9,12 +9,14 @@ from app.api.deps.auth import get_admin_user
 from app.api.deps.database import get_async_session
 from app.api.schemas.users import (
     PaginationResponse,
+    PasswordResetRequest,
     UserCreateRequest,
     UserListResponse,
     UserResponse,
     UserRoleUpdateRequest,
     UserStatusUpdateRequest,
 )
+from app.services.passwords import reset_user_password
 from app.services.users import (
     create_user,
     get_user,
@@ -111,3 +113,19 @@ async def set_user_roles_endpoint(
     """按请求设置角色，并始终保留员工基础角色。"""
     user = await set_user_roles(session, user_id, role_codes=list(body.roles))
     return UserResponse.from_user(user)
+
+
+@router.post("/{user_id}/password-reset", status_code=status.HTTP_200_OK)
+async def reset_user_password_endpoint(
+    user_id: int,
+    body: PasswordResetRequest,
+    session: Annotated[AsyncSession, Depends(get_async_session)],
+) -> dict[str, bool]:
+    """设置临时密码并强制用户首次改密。"""
+    user = await get_user(session, user_id)
+    await reset_user_password(
+        session,
+        user,
+        body.temporary_password.get_secret_value(),
+    )
+    return {"must_change_password": True, "relogin_required": True}

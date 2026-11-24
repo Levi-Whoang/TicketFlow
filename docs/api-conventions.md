@@ -65,6 +65,7 @@
 | `POST` | `/api/v1/auth/login` | 用户名或邮箱加密码登录 |
 | `GET` | `/api/v1/auth/me` | 当前用户与角色 |
 | `POST` | `/api/v1/auth/change-password` | 用户修改自己的密码；首次改密令牌允许访问 |
+| `POST` | `/api/v1/auth/password` | 已登录用户验证旧密码后修改密码 |
 
 ### 5.2 管理员账号管理
 
@@ -80,6 +81,8 @@
 账号创建请求使用 `username`、`email`、`initial_password` 和 `role_code`；`role_code` 仅接受 `employee` 或 `technician`，技术人员同时获得员工基础角色。创建账号时 `must_change_password=true`。账号创建、列表、详情和启停接口均要求有效 API 作用域令牌及管理员角色；启停接口使用 `PATCH /api/v1/users/{user_id}/status` 和 `is_active` 布尔字段。停用时递增 `token_version`，启用时保留当前版本，确保停用前签发的令牌不能恢复。响应只包含安全账号字段，不包含初始密码、密码哈希或内部令牌版本。
 
 角色集合通过 `PUT /api/v1/users/{user_id}/roles` 设置，请求使用 `roles` 数组并只接受 `employee`、`technician` 和 `admin`。服务端始终补入 `employee` 基础角色；角色变更提交后，后续请求从数据库读取最新角色，不要求重新签发令牌。
+
+已登录用户通过 `POST /api/v1/auth/password` 提交 `old_password` 和 `new_password`；旧密码错误返回 401，新密码需为 12 至 128 个字符。管理员通过 `POST /api/v1/users/{user_id}/password-reset` 提交 `temporary_password`；接口只返回要求重新登录和首次改密的状态，不回显临时密码。两种操作均提升 `token_version`，使旧令牌失效。
 
 ### 5.3 工单
 

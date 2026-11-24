@@ -30,6 +30,12 @@ class UserRoleUpdateRequest(BaseModel):
     roles: list[Literal["employee", "technician", "admin"]]
 
 
+class PasswordResetRequest(BaseModel):
+    """管理员重置密码的请求。"""
+
+    temporary_password: SecretStr = Field(min_length=12, max_length=128)
+
+
 class UserResponse(BaseModel):
     """不包含密码哈希的账号响应。"""
 

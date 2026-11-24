@@ -14,3 +14,10 @@ class InitialPasswordChangeResponse(BaseModel):
 
     must_change_password: bool = False
     relogin_required: bool = True
+
+
+class PasswordChangeRequest(BaseModel):
+    """已登录用户修改密码的请求。"""
+
+    old_password: SecretStr = Field(min_length=1, max_length=128)
+    new_password: SecretStr = Field(min_length=12, max_length=128)
