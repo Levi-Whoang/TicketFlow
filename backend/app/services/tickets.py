@@ -11,9 +11,9 @@ from app.core.errors import (
     BusinessConflictError,
     ResourceNotFoundError,
 )
+from app.domain.state_machine import TicketAction, validate_ticket_action
 from app.domain.tickets import (
     ACTIVE_TICKET_STATUSES,
-    INTERNAL_NOTE_ALLOWED_STATUSES,
     CommentVisibility,
     TicketPriority,
     TicketStatus,
@@ -23,7 +23,7 @@ from app.domain.tickets import (
 )
 from app.models import Comment, Ticket, TicketStatusHistory, User
 from app.repositories.tickets import TicketListFilters, TicketRepository
-from app.services.audit import append_audit_log
+from app.services.audit import AuditAction, append_audit_log
 
 
 def _utc_now_naive() -> datetime:
@@ -409,55 +409,65 @@ async def add_ticket_comment(
     repository = TicketRepository(session)
     ticket = await get_visible_ticket(session, actor, ticket_id)
     role_codes = get_user_role_codes(actor)
-
-    is_admin = "admin" in role_codes
-    is_submitter = ticket.submitted_by_id == actor.id
-    is_current_assignee = "technician" in role_codes and ticket.assignee_id == actor.id
-
-    if visibility == CommentVisibility.INTERNAL:
-        if not (is_admin or is_current_assignee):
-            raise AuthorizationError("仅当前处理人或管理员可添加内部备注")
-        if ticket.status not in INTERNAL_NOTE_ALLOWED_STATUSES:
-            raise BusinessConflictError("当前工单状态不允许添加内部备注")
-    else:
-        if not (is_submitter or is_current_assignee or is_admin):
-            raise AuthorizationError("当前角色无权向该工单添加回复")
-        if ticket.status not in ACTIVE_TICKET_STATUSES:
-            raise BusinessConflictError("终态工单不允许继续添加回复")
+    comment_action = (
+        TicketAction.ADD_INTERNAL_NOTE
+        if visibility == CommentVisibility.INTERNAL
+        else TicketAction.ADD_PUBLIC_COMMENT
+    )
+    validate_ticket_action(
+        comment_action,
+        actor_id=actor.id,
+        actor_roles=role_codes,
+        current_status=ticket.status,
+        submitted_by_id=ticket.submitted_by_id,
+        assignee_id=ticket.assignee_id,
+    )
 
     now = _utc_now_naive()
+    is_current_assignee = "technician" in role_codes and ticket.assignee_id == actor.id
+    if (
+        visibility == CommentVisibility.PUBLIC
+        and is_current_assignee
+        and ticket.first_response_at is None
+    ):
+        ticket.first_response_at = now
+
     comment = Comment(
         ticket_id=ticket.id,
         author_id=actor.id,
         visibility=visibility.value,
         content=content,
     )
-    session.add(comment)
-    ticket.updated_at = now
-    await session.flush()
+    try:
+        session.add(comment)
+        ticket.updated_at = now
+        await session.flush()
 
-    action = (
-        "ticket.internal_note_added"
-        if visibility == CommentVisibility.INTERNAL
-        else "ticket.comment_added"
-    )
-    append_audit_log(
-        session,
-        actor_id=actor.id,
-        ticket_id=ticket.id,
-        action=action,
-        entity_type="comment",
-        entity_id=comment.id,
-        before_data=None,
-        after_data={
-            "ticket_id": ticket.id,
-            "comment_id": comment.id,
-            "visibility": visibility.value,
-        },
-        request_id=request_id,
-    )
-    comment_id = comment.id
-    await session.commit()
+        audit_action = (
+            AuditAction.TICKET_INTERNAL_NOTE_ADDED
+            if visibility == CommentVisibility.INTERNAL
+            else AuditAction.TICKET_COMMENT_ADDED
+        )
+        append_audit_log(
+            session,
+            actor_id=actor.id,
+            ticket_id=ticket.id,
+            action=audit_action,
+            entity_type="comment",
+            entity_id=comment.id,
+            before_data=None,
+            after_data={
+                "ticket_id": ticket.id,
+                "comment_id": comment.id,
+                "visibility": visibility.value,
+            },
+            request_id=request_id,
+        )
+        comment_id = comment.id
+        await session.commit()
+    except Exception:
+        await session.rollback()
+        raise
 
     saved = await repository.get_comment(comment_id)
     if saved is None:

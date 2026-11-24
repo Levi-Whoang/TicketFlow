@@ -20,7 +20,7 @@ from app.domain.tickets import (
     TicketStatus,
     TicketType,
 )
-from app.models import Comment, Ticket, User
+from app.models import Comment, Ticket, TicketStatusHistory, User
 
 
 def _strip_required_text(value: str, label: str) -> str:
@@ -206,6 +206,159 @@ class TicketSoftDeleteRequest(BaseModel):
         return _strip_required_text(value, "软删除原因")
 
 
+class TicketAssignRequest(BaseModel):
+    """管理员将待受理工单分配给启用技术人员的请求。"""
+
+    model_config = ConfigDict(
+        json_schema_extra={
+            "examples": [
+                {
+                    "assignee_id": 4,
+                    "reason": "按网络组排班指派给一班工程师处理",
+                },
+            ],
+        },
+    )
+
+    assignee_id: int = Field(ge=1, description="目标技术人员用户 ID")
+    reason: str | None = Field(default=None, max_length=1000, description="分配说明（可选）")
+
+    @field_validator("reason")
+    @classmethod
+    def normalize_reason(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        stripped = value.strip()
+        return stripped or None
+
+
+class TicketTransferRequest(BaseModel):
+    """管理员将已分配或处理中工单转派给其他启用技术人员的请求。"""
+
+    model_config = ConfigDict(
+        json_schema_extra={
+            "examples": [
+                {
+                    "assignee_id": 5,
+                    "reason": "原处理人外出巡检，转交二线网络工程师继续跟进",
+                },
+            ],
+        },
+    )
+
+    assignee_id: int = Field(ge=1, description="新处理技术人员用户 ID")
+    reason: str | None = Field(default=None, max_length=1000, description="转派原因（可选）")
+
+    @field_validator("reason")
+    @classmethod
+    def normalize_reason(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        stripped = value.strip()
+        return stripped or None
+
+
+class TicketResolveRequest(BaseModel):
+    """当前处理技术人员标记工单已解决的请求。"""
+
+    model_config = ConfigDict(
+        json_schema_extra={
+            "examples": [
+                {
+                    "summary": "已更新客户端根证书并验证深圳办公室 VPN 拨号恢复正常",
+                },
+            ],
+        },
+    )
+
+    summary: str = Field(min_length=1, max_length=5000, description="解决说明（必填）")
+
+    @field_validator("summary")
+    @classmethod
+    def validate_summary(cls, value: str) -> str:
+        return _strip_required_text(value, "解决说明")
+
+
+class TicketCloseRequest(BaseModel):
+    """提交员工确认处理结果并关闭工单的请求。"""
+
+    model_config = ConfigDict(
+        json_schema_extra={
+            "examples": [{"reason": "本地验证 VPN 已可稳定连接，确认关闭"}],
+        },
+    )
+
+    reason: str | None = Field(default=None, max_length=1000, description="确认关闭备注（可选）")
+
+    @field_validator("reason")
+    @classmethod
+    def normalize_reason(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        stripped = value.strip()
+        return stripped or None
+
+
+class TicketReopenRequest(BaseModel):
+    """提交员工不认可处理结果而重新打开工单的请求。"""
+
+    model_config = ConfigDict(
+        json_schema_extra={
+            "examples": [{"reason": "重装证书后连接内网 Git 仓库仍报超时，请继续排查路由策略"}],
+        },
+    )
+
+    reason: str = Field(min_length=1, max_length=2000, description="重新打开原因（必填）")
+
+    @field_validator("reason")
+    @classmethod
+    def validate_reason(cls, value: str) -> str:
+        return _strip_required_text(value, "重新打开原因")
+
+
+class TicketPoolFilterParams(BaseModel):
+    """待领取工单池分页、筛选与稳定排序参数。"""
+
+    page: int = Field(default=1, ge=1, description="页码，从 1 开始")
+    page_size: int = Field(default=20, ge=1, le=100, description="每页条数，1 至 100")
+    ticket_type: TicketType | None = Field(default=None, description="按工单类型筛选")
+    priority: TicketPriority | None = Field(default=None, description="按优先级筛选")
+    created_from: AwareDatetime | None = Field(default=None, description="创建时间下限（带时区）")
+    created_to: AwareDatetime | None = Field(default=None, description="创建时间上限（带时区）")
+    updated_from: AwareDatetime | None = Field(default=None, description="更新时间下限（带时区）")
+    updated_to: AwareDatetime | None = Field(default=None, description="更新时间上限（带时区）")
+    keyword: str | None = Field(default=None, max_length=100, description="标题或描述关键词")
+    sort_by: Literal["created_at", "updated_at", "priority"] = Field(
+        default="updated_at",
+        description="排序字段",
+    )
+    sort_order: Literal["asc", "desc"] = Field(default="desc", description="排序方向")
+
+    @field_validator("keyword")
+    @classmethod
+    def normalize_keyword(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        stripped = value.strip()
+        return stripped or None
+
+    @model_validator(mode="after")
+    def validate_time_ranges(self) -> "TicketPoolFilterParams":
+        if (
+            self.created_from is not None
+            and self.created_to is not None
+            and self.created_from > self.created_to
+        ):
+            raise ValueError("created_from 不能晚于 created_to")
+        if (
+            self.updated_from is not None
+            and self.updated_to is not None
+            and self.updated_from > self.updated_to
+        ):
+            raise ValueError("updated_from 不能晚于 updated_to")
+        return self
+
+
 class TicketFilterParams(BaseModel):
     """工单列表分页、组合筛选与稳定排序参数。"""
 
@@ -312,6 +465,8 @@ class TicketDetailResponse(TicketSummaryResponse):
 
     description: str
     assigned_at: datetime | None
+    first_response_at: datetime | None
+    first_resolved_at: datetime | None
     resolved_at: datetime | None
     closed_at: datetime | None
     cancelled_at: datetime | None
@@ -336,6 +491,8 @@ class TicketDetailResponse(TicketSummaryResponse):
                 else None
             ),
             assigned_at=ticket.assigned_at,
+            first_response_at=ticket.first_response_at,
+            first_resolved_at=ticket.first_resolved_at,
             resolved_at=ticket.resolved_at,
             closed_at=ticket.closed_at,
             cancelled_at=ticket.cancelled_at,
@@ -346,7 +503,15 @@ class TicketDetailResponse(TicketSummaryResponse):
             updated_at=ticket.updated_at,
         )
 
-    @field_serializer("assigned_at", "resolved_at", "closed_at", "cancelled_at", "rejected_at")
+    @field_serializer(
+        "assigned_at",
+        "first_response_at",
+        "first_resolved_at",
+        "resolved_at",
+        "closed_at",
+        "cancelled_at",
+        "rejected_at",
+    )
     def serialize_optional_times(self, value: datetime | None) -> str | None:
         return _format_utc(value)
 
@@ -448,4 +613,41 @@ class CommentListResponse(BaseModel):
     """工单评论分页列表响应。"""
 
     items: list[CommentResponse]
+    pagination: PaginationResponse
+
+
+class TicketStatusHistoryItemResponse(BaseModel):
+    """单条工单状态变更历史响应。"""
+
+    id: int
+    ticket_id: int
+    from_status: TicketStatus | None
+    to_status: TicketStatus
+    actor: TicketUserSummary
+    reason: str | None
+    created_at: datetime
+
+    @classmethod
+    def from_history(cls, entry: TicketStatusHistory) -> "TicketStatusHistoryItemResponse":
+        return cls(
+            id=entry.id,
+            ticket_id=entry.ticket_id,
+            from_status=(
+                TicketStatus(entry.from_status) if entry.from_status is not None else None
+            ),
+            to_status=TicketStatus(entry.to_status),
+            actor=TicketUserSummary.from_user(entry.actor),
+            reason=entry.reason,
+            created_at=entry.created_at,
+        )
+
+    @field_serializer("created_at")
+    def serialize_history_time(self, value: datetime) -> str | None:
+        return _format_utc(value)
+
+
+class TicketStatusHistoryListResponse(BaseModel):
+    """工单状态历史分页响应。"""
+
+    items: list[TicketStatusHistoryItemResponse]
     pagination: PaginationResponse

@@ -4,7 +4,17 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, Literal
 
-from sqlalchemy import ColumnElement, Select, UnaryExpression, and_, case, func, or_, select
+from sqlalchemy import (
+    ColumnElement,
+    Select,
+    UnaryExpression,
+    and_,
+    case,
+    func,
+    or_,
+    select,
+    update,
+)
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
@@ -14,7 +24,7 @@ from app.domain.tickets import (
     TicketPriority,
     TicketStatus,
 )
-from app.models import Comment, Ticket
+from app.models import Comment, Ticket, TicketStatusHistory
 
 
 def _to_naive_utc(value: datetime | None) -> datetime | None:
@@ -226,3 +236,126 @@ class TicketRepository:
             select(Comment).options(selectinload(Comment.author)).where(Comment.id == comment_id),
         )
         return result.scalar_one_or_none()
+
+    async def list_pool_tickets(
+        self,
+        filters: TicketListFilters,
+    ) -> tuple[list[Ticket], int]:
+        """查询未软删除、待受理且无处理人的待领取池工单。"""
+        pool_filters = TicketListFilters(
+            page=filters.page,
+            page_size=filters.page_size,
+            status=TicketStatus.PENDING_ACCEPTANCE.value,
+            ticket_type=filters.ticket_type,
+            priority=filters.priority,
+            assignee_id=None,
+            created_from=filters.created_from,
+            created_to=filters.created_to,
+            updated_from=filters.updated_from,
+            updated_to=filters.updated_to,
+            keyword=filters.keyword,
+            sort_by=filters.sort_by,
+            sort_order=filters.sort_order,
+        )
+        filtered = self._apply_filters(
+            select(Ticket).where(Ticket.assignee_id.is_(None)),
+            pool_filters,
+            user_id=0,
+            role_codes={"admin"},
+        )
+        total = await self._session.scalar(
+            select(func.count()).select_from(filtered.subquery()),
+        )
+        priority_rank = case(
+            (
+                Ticket.priority == TicketPriority.URGENT.value,
+                PRIORITY_ORDER_RANK[TicketPriority.URGENT.value],
+            ),
+            (
+                Ticket.priority == TicketPriority.HIGH.value,
+                PRIORITY_ORDER_RANK[TicketPriority.HIGH.value],
+            ),
+            (
+                Ticket.priority == TicketPriority.MEDIUM.value,
+                PRIORITY_ORDER_RANK[TicketPriority.MEDIUM.value],
+            ),
+            else_=PRIORITY_ORDER_RANK[TicketPriority.LOW.value],
+        )
+        order_clauses: tuple[UnaryExpression[Any], UnaryExpression[int]]
+        if filters.sort_order == "asc":
+            if filters.sort_by == "priority":
+                order_clauses = (priority_rank.asc(), Ticket.id.asc())
+            elif filters.sort_by == "created_at":
+                order_clauses = (Ticket.created_at.asc(), Ticket.id.asc())
+            else:
+                order_clauses = (Ticket.updated_at.asc(), Ticket.id.asc())
+        else:
+            if filters.sort_by == "priority":
+                order_clauses = (priority_rank.desc(), Ticket.id.desc())
+            elif filters.sort_by == "created_at":
+                order_clauses = (Ticket.created_at.desc(), Ticket.id.desc())
+            else:
+                order_clauses = (Ticket.updated_at.desc(), Ticket.id.desc())
+
+        scalars = await self._session.scalars(
+            filtered.options(
+                selectinload(Ticket.submitted_by),
+                selectinload(Ticket.assignee),
+            )
+            .order_by(*order_clauses)
+            .offset((filters.page - 1) * filters.page_size)
+            .limit(filters.page_size),
+        )
+        return list(scalars.all()), int(total or 0)
+
+    async def conditional_update_ticket(
+        self,
+        ticket_id: int,
+        *,
+        expected_status: str,
+        expected_assignee_id: int | None,
+        check_assignee: bool,
+        values: dict[str, Any],
+    ) -> bool:
+        """执行 MySQL 原子条件更新；仅当状态及预期处理人完全匹配时才更新 1 行。"""
+        conditions: list[ColumnElement[bool]] = [
+            Ticket.id == ticket_id,
+            Ticket.deleted_at.is_(None),
+            Ticket.status == expected_status,
+        ]
+        if check_assignee:
+            if expected_assignee_id is None:
+                conditions.append(Ticket.assignee_id.is_(None))
+            else:
+                conditions.append(Ticket.assignee_id == expected_assignee_id)
+
+        result = await self._session.execute(
+            update(Ticket)
+            .where(*conditions)
+            .values(**values)
+            .execution_options(synchronize_session=False),
+        )
+        return int(getattr(result, "rowcount", 0) or 0) == 1
+
+    async def list_status_history(
+        self,
+        ticket_id: int,
+        *,
+        page: int,
+        page_size: int,
+    ) -> tuple[list[TicketStatusHistory], int]:
+        """按时间正序与 ID 稳定返回工单状态变更历史。"""
+        total = await self._session.scalar(
+            select(func.count())
+            .select_from(TicketStatusHistory)
+            .where(TicketStatusHistory.ticket_id == ticket_id),
+        )
+        entries = await self._session.scalars(
+            select(TicketStatusHistory)
+            .options(selectinload(TicketStatusHistory.actor))
+            .where(TicketStatusHistory.ticket_id == ticket_id)
+            .order_by(TicketStatusHistory.created_at.asc(), TicketStatusHistory.id.asc())
+            .offset((page - 1) * page_size)
+            .limit(page_size),
+        )
+        return list(entries.all()), int(total or 0)

@@ -5,27 +5,52 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, Query, Request, Response, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.deps.auth import get_admin_user, get_api_user, get_employee_user
+from app.api.deps.auth import (
+    get_admin_user,
+    get_api_user,
+    get_employee_user,
+    get_technician_user,
+    require_roles,
+)
 from app.api.deps.database import get_async_session
 from app.api.schemas.tickets import (
     CommentCreateRequest,
     CommentListResponse,
     CommentResponse,
+    TicketAssignRequest,
     TicketCancelRequest,
+    TicketCloseRequest,
     TicketCreateRequest,
     TicketDetailResponse,
     TicketFilterParams,
     TicketListResponse,
+    TicketPoolFilterParams,
     TicketPriorityUpdateRequest,
     TicketRejectRequest,
+    TicketReopenRequest,
+    TicketResolveRequest,
     TicketSoftDeleteRequest,
+    TicketStatusHistoryItemResponse,
+    TicketStatusHistoryListResponse,
     TicketSummaryResponse,
+    TicketTransferRequest,
     TicketUpdateRequest,
 )
 from app.api.schemas.users import PaginationResponse
 from app.core.errors import ErrorResponse
 from app.models import User
 from app.repositories.tickets import TicketListFilters
+from app.services.ticket_workflow import (
+    assign_ticket,
+    claim_ticket,
+    close_ticket,
+    list_pool_tickets,
+    list_ticket_history,
+    reopen_ticket,
+    resolve_ticket,
+    start_ticket,
+    transfer_ticket,
+)
 from app.services.tickets import (
     add_ticket_comment,
     adjust_ticket_priority,
@@ -122,6 +147,44 @@ async def list_tickets_endpoint(
         sort_order=query.sort_order,
     )
     tickets, total = await list_tickets(session, actor, filters)
+    return TicketListResponse(
+        items=[TicketSummaryResponse.from_ticket(item) for item in tickets],
+        pagination=PaginationResponse.create(query.page, query.page_size, total),
+    )
+
+
+_POOL_VIEWER = require_roles("technician", "admin")
+
+
+@router.get(
+    "/pool",
+    response_model=TicketListResponse,
+    status_code=status.HTTP_200_OK,
+    summary="查询待分配工单池",
+    responses={
+        422: {"model": ErrorResponse, "description": "分页、枚举或时间筛选参数校验失败"},
+    },
+)
+async def list_ticket_pool_endpoint(
+    query: Annotated[TicketPoolFilterParams, Query()],
+    actor: Annotated[User, Depends(_POOL_VIEWER)],
+    session: Annotated[AsyncSession, Depends(get_async_session)],
+) -> TicketListResponse:
+    """分页返回处于 `pending_acceptance` 且无处理人的待领取工单（仅技术员或管理员可见）。"""
+    filters = TicketListFilters(
+        page=query.page,
+        page_size=query.page_size,
+        ticket_type=query.ticket_type.value if query.ticket_type is not None else None,
+        priority=query.priority.value if query.priority is not None else None,
+        created_from=query.created_from,
+        created_to=query.created_to,
+        updated_from=query.updated_from,
+        updated_to=query.updated_to,
+        keyword=query.keyword,
+        sort_by=query.sort_by,
+        sort_order=query.sort_order,
+    )
+    tickets, total = await list_pool_tickets(session, actor, filters)
     return TicketListResponse(
         items=[TicketSummaryResponse.from_ticket(item) for item in tickets],
         pagination=PaginationResponse.create(query.page, query.page_size, total),
@@ -351,3 +414,262 @@ async def create_ticket_comment_endpoint(
         request_id=_request_id(request),
     )
     return CommentResponse.from_comment(comment)
+
+
+@router.post(
+    "/{ticket_id}/assign",
+    response_model=TicketDetailResponse,
+    status_code=status.HTTP_200_OK,
+    summary="管理员分配待受理工单",
+    description=(
+        "合法前置状态：`pending_acceptance`（且无当前处理人）。"
+        "目标必须是已启用且具备 `technician` 角色的账号；成功后进入 `assigned`。"
+    ),
+    responses={
+        404: {"model": ErrorResponse, "description": "工单不存在或已软删除"},
+        409: {"model": ErrorResponse, "description": "工单已分配、非待受理或目标非启用技术人员"},
+        422: {"model": ErrorResponse, "description": "请求参数校验失败"},
+    },
+)
+async def assign_ticket_endpoint(
+    ticket_id: int,
+    body: TicketAssignRequest,
+    request: Request,
+    actor: Annotated[User, Depends(get_admin_user)],
+    session: Annotated[AsyncSession, Depends(get_async_session)],
+) -> TicketDetailResponse:
+    """管理员将待受理工单分配给指定启用技术人员。"""
+    ticket = await assign_ticket(
+        session,
+        actor,
+        ticket_id,
+        assignee_id=body.assignee_id,
+        reason=body.reason,
+        request_id=_request_id(request),
+    )
+    return TicketDetailResponse.from_ticket(ticket)
+
+
+@router.post(
+    "/{ticket_id}/claim",
+    response_model=TicketDetailResponse,
+    status_code=status.HTTP_200_OK,
+    summary="技术人员并发安全领取工单",
+    description=(
+        "合法前置状态：`pending_acceptance`（且无当前处理人）。"
+        "仅限 `technician` 角色调用；MySQL 原子条件更新保证并发竞争仅一人成功进入 `assigned`。"
+    ),
+    responses={
+        404: {"model": ErrorResponse, "description": "工单不存在或已软删除"},
+        409: {"model": ErrorResponse, "description": "工单已被他人领取或状态不允许领取"},
+    },
+)
+async def claim_ticket_endpoint(
+    ticket_id: int,
+    request: Request,
+    actor: Annotated[User, Depends(get_technician_user)],
+    session: Annotated[AsyncSession, Depends(get_async_session)],
+) -> TicketDetailResponse:
+    """技术人员从待分配池主动领取工单。"""
+    ticket = await claim_ticket(
+        session,
+        actor,
+        ticket_id,
+        request_id=_request_id(request),
+    )
+    return TicketDetailResponse.from_ticket(ticket)
+
+
+@router.post(
+    "/{ticket_id}/transfer",
+    response_model=TicketDetailResponse,
+    status_code=status.HTTP_200_OK,
+    summary="管理员转派工单处理人",
+    description=(
+        "合法前置状态：`assigned` 或 `in_progress`。"
+        "转派保持当前状态不变，新处理人必须为启用技术人员且不能与原处理人相同。"
+    ),
+    responses={
+        404: {"model": ErrorResponse, "description": "工单不存在或已软删除"},
+        409: {
+            "model": ErrorResponse,
+            "description": "工单状态不允许转派、新旧处理人相同或目标无效",
+        },
+        422: {"model": ErrorResponse, "description": "请求参数校验失败"},
+    },
+)
+async def transfer_ticket_endpoint(
+    ticket_id: int,
+    body: TicketTransferRequest,
+    request: Request,
+    actor: Annotated[User, Depends(get_admin_user)],
+    session: Annotated[AsyncSession, Depends(get_async_session)],
+) -> TicketDetailResponse:
+    """管理员将已分配或处理中工单转派给另一位启用技术人员。"""
+    ticket = await transfer_ticket(
+        session,
+        actor,
+        ticket_id,
+        new_assignee_id=body.assignee_id,
+        reason=body.reason,
+        request_id=_request_id(request),
+    )
+    return TicketDetailResponse.from_ticket(ticket)
+
+
+@router.post(
+    "/{ticket_id}/start",
+    response_model=TicketDetailResponse,
+    status_code=status.HTTP_200_OK,
+    summary="当前处理人开始处理工单",
+    description=(
+        "合法前置状态：`assigned`。仅工单当前负责的 `technician` 可调用（管理员不可代点）；"
+        "成功后进入 `in_progress`。"
+    ),
+    responses={
+        404: {"model": ErrorResponse, "description": "工单不存在或不可见"},
+        409: {"model": ErrorResponse, "description": "工单状态不是已分配"},
+    },
+)
+async def start_ticket_endpoint(
+    ticket_id: int,
+    request: Request,
+    actor: Annotated[User, Depends(get_api_user)],
+    session: Annotated[AsyncSession, Depends(get_async_session)],
+) -> TicketDetailResponse:
+    """当前处理技术人员将已分配工单置为处理中。"""
+    ticket = await start_ticket(
+        session,
+        actor,
+        ticket_id,
+        request_id=_request_id(request),
+    )
+    return TicketDetailResponse.from_ticket(ticket)
+
+
+@router.post(
+    "/{ticket_id}/resolve",
+    response_model=TicketDetailResponse,
+    status_code=status.HTTP_200_OK,
+    summary="当前处理人标记工单已解决",
+    description=(
+        "合法前置状态：`in_progress`。仅当前负责的 `technician` 可调用并须填写解决说明；"
+        "成功后进入 `pending_confirmation` 并记录解决时间。"
+    ),
+    responses={
+        404: {"model": ErrorResponse, "description": "工单不存在或不可见"},
+        409: {"model": ErrorResponse, "description": "工单状态不是处理中"},
+        422: {"model": ErrorResponse, "description": "缺少解决说明"},
+    },
+)
+async def resolve_ticket_endpoint(
+    ticket_id: int,
+    body: TicketResolveRequest,
+    request: Request,
+    actor: Annotated[User, Depends(get_api_user)],
+    session: Annotated[AsyncSession, Depends(get_async_session)],
+) -> TicketDetailResponse:
+    """当前负责技术人员填写解决说明后将工单推进为待确认。"""
+    ticket = await resolve_ticket(
+        session,
+        actor,
+        ticket_id,
+        summary=body.summary,
+        request_id=_request_id(request),
+    )
+    return TicketDetailResponse.from_ticket(ticket)
+
+
+@router.post(
+    "/{ticket_id}/close",
+    response_model=TicketDetailResponse,
+    status_code=status.HTTP_200_OK,
+    summary="提交员工确认关闭工单",
+    description=(
+        "合法前置状态：`pending_confirmation`。仅提交员工本人可确认关闭（管理员不可代操作）；"
+        "成功后进入终态 `closed`。"
+    ),
+    responses={
+        404: {"model": ErrorResponse, "description": "工单不存在或不可见"},
+        409: {"model": ErrorResponse, "description": "工单非待确认或已关闭"},
+    },
+)
+async def close_ticket_endpoint(
+    ticket_id: int,
+    request: Request,
+    actor: Annotated[User, Depends(get_employee_user)],
+    session: Annotated[AsyncSession, Depends(get_async_session)],
+    body: TicketCloseRequest | None = None,
+) -> TicketDetailResponse:
+    """提交员工确认处理结果并关闭工单。"""
+    ticket = await close_ticket(
+        session,
+        actor,
+        ticket_id,
+        reason=body.reason if body is not None else None,
+        request_id=_request_id(request),
+    )
+    return TicketDetailResponse.from_ticket(ticket)
+
+
+@router.post(
+    "/{ticket_id}/reopen",
+    response_model=TicketDetailResponse,
+    status_code=status.HTTP_200_OK,
+    summary="提交员工重新打开待确认工单",
+    description=(
+        "合法前置状态：`pending_confirmation`。仅提交员工本人可操作且必须填写原因；"
+        "成功后回到 `in_progress` 并保留原处理人与首次解决时间。"
+    ),
+    responses={
+        404: {"model": ErrorResponse, "description": "工单不存在或不可见"},
+        409: {"model": ErrorResponse, "description": "工单非待确认或已进入终态"},
+        422: {"model": ErrorResponse, "description": "缺少重新打开原因"},
+    },
+)
+async def reopen_ticket_endpoint(
+    ticket_id: int,
+    body: TicketReopenRequest,
+    request: Request,
+    actor: Annotated[User, Depends(get_employee_user)],
+    session: Annotated[AsyncSession, Depends(get_async_session)],
+) -> TicketDetailResponse:
+    """提交员工不认可处理结果，填写原因重新打开工单。"""
+    ticket = await reopen_ticket(
+        session,
+        actor,
+        ticket_id,
+        reason=body.reason,
+        request_id=_request_id(request),
+    )
+    return TicketDetailResponse.from_ticket(ticket)
+
+
+@router.get(
+    "/{ticket_id}/history",
+    response_model=TicketStatusHistoryListResponse,
+    status_code=status.HTTP_200_OK,
+    summary="按权限分页查询工单状态变更历史",
+    responses={
+        404: {"model": ErrorResponse, "description": "工单不存在或对当前用户不可见"},
+    },
+)
+async def list_ticket_history_endpoint(
+    ticket_id: int,
+    actor: Annotated[User, Depends(get_api_user)],
+    session: Annotated[AsyncSession, Depends(get_async_session)],
+    page: Annotated[int, Query(ge=1)] = 1,
+    page_size: Annotated[int, Query(ge=1, le=100)] = 50,
+) -> TicketStatusHistoryListResponse:
+    """按时间正序查看可见工单的每次状态变化、操作人和原因。"""
+    entries, total = await list_ticket_history(
+        session,
+        actor,
+        ticket_id,
+        page=page,
+        page_size=page_size,
+    )
+    return TicketStatusHistoryListResponse(
+        items=[TicketStatusHistoryItemResponse.from_history(item) for item in entries],
+        pagination=PaginationResponse.create(page, page_size, total),
+    )
