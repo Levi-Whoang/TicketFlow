@@ -221,7 +221,16 @@
 
 ### 9.1 登录请求与响应
 
-登录成功后返回：
+登录请求（`POST /api/v1/auth/login`）使用 `identifier`（用户名或邮箱）和 `password`：
+
+```json
+{
+  "identifier": "admin",
+  "password": "AdminPassword2026!"
+}
+```
+
+登录成功后更新 `last_login_at` 并返回：
 
 ```json
 {

@@ -1,6 +1,6 @@
 """用户数据查询仓库。"""
 
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
@@ -8,7 +8,7 @@ from app.models import User, UserRole
 
 
 class UserRepository:
-    """封装用户列表和详情查询。"""
+    """封装用户列表、详情和登录标识查询。"""
 
     def __init__(self, session: AsyncSession) -> None:
         self._session = session
@@ -31,5 +31,14 @@ class UserRepository:
             select(User)
             .options(selectinload(User.user_roles).selectinload(UserRole.role))
             .where(User.id == user_id),
+        )
+        return result.scalar_one_or_none()
+
+    async def get_by_identifier(self, identifier: str) -> User | None:
+        """按用户名或邮箱查询用户并预载角色关联。"""
+        result = await self._session.execute(
+            select(User)
+            .options(selectinload(User.user_roles).selectinload(UserRole.role))
+            .where(or_(User.username == identifier, User.email == identifier)),
         )
         return result.scalar_one_or_none()

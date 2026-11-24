@@ -1,6 +1,42 @@
 """认证接口的请求与响应模型。"""
 
-from pydantic import BaseModel, Field, SecretStr
+from typing import Literal
+
+from pydantic import BaseModel, Field, SecretStr, field_validator
+
+
+class LoginRequest(BaseModel):
+    """用户名或邮箱加密码登录请求。"""
+
+    identifier: str = Field(
+        min_length=1,
+        max_length=254,
+        description="用户名或邮箱",
+        examples=["admin"],
+    )
+    password: SecretStr = Field(
+        min_length=1,
+        max_length=128,
+        description="登录密码",
+    )
+
+    @field_validator("identifier")
+    @classmethod
+    def strip_identifier(cls, value: str) -> str:
+        """去除首尾空白并拒绝全空白标识。"""
+        normalized = value.strip()
+        if not normalized:
+            raise ValueError("登录标识不能为空")
+        return normalized
+
+
+class LoginResponse(BaseModel):
+    """登录成功响应。"""
+
+    access_token: str
+    token_type: Literal["bearer"] = "bearer"
+    expires_in: int
+    must_change_password: bool
 
 
 class InitialPasswordChangeRequest(BaseModel):

@@ -16,6 +16,7 @@ from app.api.schemas.users import (
     UserRoleUpdateRequest,
     UserStatusUpdateRequest,
 )
+from app.core.errors import ErrorResponse
 from app.services.passwords import reset_user_password
 from app.services.users import (
     create_user,
@@ -29,6 +30,16 @@ router = APIRouter(
     prefix="/api/v1/users",
     tags=["账号管理"],
     dependencies=[Depends(get_admin_user)],
+    responses={
+        401: {
+            "model": ErrorResponse,
+            "description": "未登录、令牌无效或令牌已失效",
+        },
+        403: {
+            "model": ErrorResponse,
+            "description": "非管理员或首次改密令牌禁止访问",
+        },
+    },
 )
 
 
@@ -115,7 +126,12 @@ async def set_user_roles_endpoint(
     return UserResponse.from_user(user)
 
 
-@router.post("/{user_id}/password-reset", status_code=status.HTTP_200_OK)
+@router.post(
+    "/{user_id}/password-reset",
+    status_code=status.HTTP_200_OK,
+    summary="管理员重置用户密码",
+    responses={404: {"model": ErrorResponse, "description": "账号不存在"}},
+)
 async def reset_user_password_endpoint(
     user_id: int,
     body: PasswordResetRequest,

@@ -45,6 +45,7 @@ async def test_admin_user_management_routes(
     )
     async_mysql_session.add_all([admin, employee])
     await async_mysql_session.flush()
+    employee_id = employee.id
     admin_token = create_access_token(
         admin.id,
         admin.token_version,
@@ -130,7 +131,7 @@ async def test_admin_user_management_routes(
                     headers={"Authorization": f"Bearer {admin_token}"},
                 )
                 grant_roles = await client.put(
-                    f"/api/v1/users/{employee.id}/roles",
+                    f"/api/v1/users/{employee_id}/roles",
                     headers={"Authorization": f"Bearer {admin_token}"},
                     json={"roles": ["technician", "admin"]},
                 )
@@ -139,7 +140,7 @@ async def test_admin_user_management_routes(
                     headers={"Authorization": f"Bearer {employee_token}"},
                 )
                 revoke_roles = await client.put(
-                    f"/api/v1/users/{employee.id}/roles",
+                    f"/api/v1/users/{employee_id}/roles",
                     headers={"Authorization": f"Bearer {admin_token}"},
                     json={"roles": []},
                 )

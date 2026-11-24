@@ -59,6 +59,10 @@ class Settings(BaseSettings):
         default_factory=lambda: ["http://localhost:5173"],
     )
     demo_seed_enabled: bool = False
+    seed_admin_username: str = "admin"
+    seed_admin_email: str = "admin@ticketflow.com"
+    seed_admin_password: SecretStr = SecretStr("Admin123456!")
+    seed_demo_password: SecretStr = SecretStr("Demo123456!!")
 
 
 def _format_validation_errors(exc: ValidationError) -> list[str]:
@@ -140,6 +144,10 @@ def validate_runtime_settings(settings: Settings) -> Settings:
             break
     if settings.app_env == "production" and settings.debug:
         errors.append("debug: 生产环境必须关闭")
+    if not 12 <= len(settings.seed_admin_password.get_secret_value()) <= 128:
+        errors.append("seed_admin_password: 长度必须在 12 到 128 个字符之间")
+    if not 12 <= len(settings.seed_demo_password.get_secret_value()) <= 128:
+        errors.append("seed_demo_password: 长度必须在 12 到 128 个字符之间")
 
     development_db = urlparse(settings.database_url.get_secret_value()).path.strip("/")
     test_db = urlparse(settings.test_database_url.get_secret_value()).path.strip("/")
