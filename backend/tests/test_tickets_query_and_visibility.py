@@ -147,7 +147,10 @@ async def test_ticket_create_visibility_filtering_and_stable_priority_sort(
                 # D-03: 员工创建工单，尝试伪造 submitted_by_id 被忽略，初始状态历史和审计原子落库
                 created1 = await client.post(
                     "/api/v1/tickets",
-                    headers=headers["emp1"],
+                    headers={
+                        **headers["emp1"],
+                        "Idempotency-Key": "idem-query-vis-ticket-001",
+                    },
                     json={
                         "title": "VPN 连接超时故障",
                         "description": "早上 9 点起深圳办公室 VPN 无法拨号",
@@ -158,7 +161,10 @@ async def test_ticket_create_visibility_filtering_and_stable_priority_sort(
                 )
                 created2 = await client.post(
                     "/api/v1/tickets",
-                    headers=headers["emp1"],
+                    headers={
+                        **headers["emp1"],
+                        "Idempotency-Key": "idem-query-vis-ticket-002",
+                    },
                     json={
                         "title": "申请 IDE 插件",
                         "description": "日常开发需要代码检查插件",

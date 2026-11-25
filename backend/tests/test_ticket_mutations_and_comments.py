@@ -119,7 +119,7 @@ async def test_ticket_edit_priority_cancel_reject_soft_delete_and_comments(
                 # 创建三张待受理工单分别用于：编辑+取消、管理员拒绝、管理员软删除
                 c1 = await client.post(
                     "/api/v1/tickets",
-                    headers=headers["emp1"],
+                    headers={**headers["emp1"], "Idempotency-Key": "idem-mut-ticket-cancel-01"},
                     json={
                         "title": "待编辑和取消的工单",
                         "description": "初始描述",
@@ -129,7 +129,7 @@ async def test_ticket_edit_priority_cancel_reject_soft_delete_and_comments(
                 )
                 c2 = await client.post(
                     "/api/v1/tickets",
-                    headers=headers["emp1"],
+                    headers={**headers["emp1"], "Idempotency-Key": "idem-mut-ticket-reject-02"},
                     json={
                         "title": "待拒绝的工单",
                         "description": "家用路由器报修",
@@ -139,7 +139,7 @@ async def test_ticket_edit_priority_cancel_reject_soft_delete_and_comments(
                 )
                 c3 = await client.post(
                     "/api/v1/tickets",
-                    headers=headers["emp1"],
+                    headers={**headers["emp1"], "Idempotency-Key": "idem-mut-ticket-delete-03"},
                     json={
                         "title": "待软删除的压测异常工单",
                         "description": "压测脏数据",

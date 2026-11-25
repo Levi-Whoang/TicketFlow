@@ -1,8 +1,11 @@
 """工单提交、查询、编辑、取消、拒绝、软删除与评论业务用例。"""
 
-from datetime import UTC, datetime
+import hmac
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps.auth import get_user_role_codes
@@ -11,6 +14,7 @@ from app.core.errors import (
     BusinessConflictError,
     ResourceNotFoundError,
 )
+from app.domain.idempotency import compute_canonical_request_hash, validate_idempotency_key
 from app.domain.state_machine import TicketAction, validate_ticket_action
 from app.domain.tickets import (
     ACTIVE_TICKET_STATUSES,
@@ -21,7 +25,8 @@ from app.domain.tickets import (
     can_view_internal_comments,
     can_view_ticket,
 )
-from app.models import Comment, Ticket, TicketStatusHistory, User
+from app.models import Comment, IdempotencyRecord, Ticket, TicketStatusHistory, User
+from app.repositories.idempotency import IdempotencyRepository
 from app.repositories.tickets import TicketListFilters, TicketRepository
 from app.services.audit import AuditAction, append_audit_log
 
@@ -49,6 +54,28 @@ async def _reload_active_ticket(repository: TicketRepository, ticket_id: int) ->
     return reloaded
 
 
+@dataclass(frozen=True, slots=True)
+class CreateTicketResult:
+    """幂等建单结果，标明是否为重放响应。"""
+
+    ticket: Ticket
+    replayed: bool
+
+
+async def _resolve_existing_idempotency(
+    ticket_repo: TicketRepository,
+    existing: IdempotencyRecord,
+    *,
+    request_hash: str,
+) -> CreateTicketResult:
+    if not hmac.compare_digest(existing.request_hash, request_hash):
+        raise BusinessConflictError("幂等键已被用于不同的工单创建请求")
+    ticket = await ticket_repo.get_active_ticket(existing.response_resource_id)
+    if ticket is None:
+        raise ResourceNotFoundError("幂等记录关联的工单不存在或已归档")
+    return CreateTicketResult(ticket=ticket, replayed=True)
+
+
 async def create_ticket(
     session: AsyncSession,
     actor: User,
@@ -57,47 +84,105 @@ async def create_ticket(
     description: str,
     ticket_type: TicketType,
     priority: TicketPriority,
+    idempotency_key: str | None,
+    idempotency_ttl_hours: int = 24,
     request_id: str | None = None,
-) -> Ticket:
-    """由具备 employee 角色的当前用户创建待受理工单、初始状态历史与审计记录。"""
+) -> CreateTicketResult:
+    """在单一事务内完成幂等校验、工单建单、初始状态历史、审计与幂等记录落库。"""
     role_codes = get_user_role_codes(actor)
     if "employee" not in role_codes:
         raise AuthorizationError()
 
-    ticket = Ticket(
-        submitted_by_id=actor.id,
-        ticket_type=ticket_type.value,
-        priority=priority.value,
-        status=TicketStatus.PENDING_ACCEPTANCE.value,
-        title=title,
-        description=description,
+    actor_id = actor.id
+    validated_key = validate_idempotency_key(idempotency_key)
+    request_hash = compute_canonical_request_hash(
+        {
+            "title": title,
+            "description": description,
+            "ticket_type": ticket_type.value,
+            "priority": priority.value,
+        },
     )
-    session.add(ticket)
-    await session.flush()
 
-    session.add(
-        TicketStatusHistory(
-            ticket_id=ticket.id,
-            actor_id=actor.id,
-            from_status=None,
-            to_status=TicketStatus.PENDING_ACCEPTANCE.value,
-            reason=None,
-        ),
-    )
-    append_audit_log(
-        session,
-        actor_id=actor.id,
-        ticket_id=ticket.id,
-        action="ticket.created",
-        entity_type="ticket",
-        entity_id=ticket.id,
-        before_data=None,
-        after_data=_ticket_snapshot(ticket),
-        request_id=request_id,
-    )
-    ticket_id = ticket.id
-    await session.commit()
-    return await _reload_active_ticket(TicketRepository(session), ticket_id)
+    ticket_repo = TicketRepository(session)
+    idem_repo = IdempotencyRepository(session)
+    now = _utc_now_naive()
+
+    existing = await idem_repo.get_by_user_and_key(actor_id, validated_key)
+    if existing is not None and existing.expires_at > now:
+        return await _resolve_existing_idempotency(
+            ticket_repo,
+            existing,
+            request_hash=request_hash,
+        )
+
+    try:
+        if existing is not None:
+            await idem_repo.delete_expired_for_user_and_key(
+                actor_id,
+                validated_key,
+                now=now,
+            )
+
+        ticket = Ticket(
+            submitted_by_id=actor_id,
+            ticket_type=ticket_type.value,
+            priority=priority.value,
+            status=TicketStatus.PENDING_ACCEPTANCE.value,
+            title=title,
+            description=description,
+        )
+        session.add(ticket)
+        await session.flush()
+        ticket_id = ticket.id
+
+        session.add(
+            TicketStatusHistory(
+                ticket_id=ticket_id,
+                actor_id=actor_id,
+                from_status=None,
+                to_status=TicketStatus.PENDING_ACCEPTANCE.value,
+                reason=None,
+            ),
+        )
+        append_audit_log(
+            session,
+            actor_id=actor_id,
+            ticket_id=ticket_id,
+            action=AuditAction.TICKET_CREATED,
+            entity_type="ticket",
+            entity_id=ticket_id,
+            before_data=None,
+            after_data=_ticket_snapshot(ticket),
+            request_id=request_id,
+        )
+        session.add(
+            IdempotencyRecord(
+                user_id=actor_id,
+                idempotency_key=validated_key,
+                request_hash=request_hash,
+                response_resource_type="ticket",
+                response_resource_id=ticket_id,
+                expires_at=now + timedelta(hours=idempotency_ttl_hours),
+            ),
+        )
+        await session.commit()
+    except IntegrityError:
+        await session.rollback()
+        winner = await idem_repo.get_by_user_and_key(actor_id, validated_key)
+        if winner is not None:
+            return await _resolve_existing_idempotency(
+                ticket_repo,
+                winner,
+                request_hash=request_hash,
+            )
+        raise
+    except Exception:
+        await session.rollback()
+        raise
+
+    created_ticket = await _reload_active_ticket(ticket_repo, ticket_id)
+    return CreateTicketResult(ticket=created_ticket, replayed=False)
 
 
 async def list_tickets(

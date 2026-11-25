@@ -86,7 +86,7 @@ async def test_full_ticket_lifecycle_reopen_first_response_history_and_audits(
                 # 1. 员工提交工单
                 created = await client.post(
                     "/api/v1/tickets",
-                    headers=headers["emp"],
+                    headers={**headers["emp"], "Idempotency-Key": "idem-lifecycle-e2e-00001"},
                     json={
                         "title": "无法连接公司核心数据库",
                         "description": "研发测试机连接 3307 报 Access Denied",

@@ -19,6 +19,7 @@ class ErrorCode(StrEnum):
     AUTHORIZATION_DENIED = "AUTHORIZATION_DENIED"
     RESOURCE_NOT_FOUND = "RESOURCE_NOT_FOUND"
     BUSINESS_CONFLICT = "BUSINESS_CONFLICT"
+    INTERNAL_SERVER_ERROR = "INTERNAL_SERVER_ERROR"
 
 
 class ErrorInfo(BaseModel):
@@ -104,6 +105,7 @@ HTTP_ERROR_CODES = {
     404: ErrorCode.RESOURCE_NOT_FOUND,
     409: ErrorCode.BUSINESS_CONFLICT,
     422: ErrorCode.VALIDATION_ERROR,
+    500: ErrorCode.INTERNAL_SERVER_ERROR,
 }
 
 HTTP_ERROR_MESSAGES = {
@@ -113,6 +115,7 @@ HTTP_ERROR_MESSAGES = {
     404: "资源不存在",
     409: "业务冲突",
     422: "请求参数校验失败",
+    500: "服务器内部错误",
 }
 
 
@@ -186,8 +189,21 @@ def http_exception_handler(
     return _error_response(exc.status_code, code, message, headers=headers)
 
 
+def unhandled_exception_handler(
+    _request: Request,
+    _exc: Exception,
+) -> JSONResponse:
+    """兜底处理未捕获异常，绝不向客户端泄露 SQL、密钥、配置或堆栈。"""
+    return _error_response(
+        500,
+        ErrorCode.INTERNAL_SERVER_ERROR,
+        "服务器内部错误",
+    )
+
+
 def register_exception_handlers(app: FastAPI) -> None:
     """注册全局异常处理器。"""
     app.add_exception_handler(ApiError, api_error_handler)
     app.add_exception_handler(RequestValidationError, validation_error_handler)
     app.add_exception_handler(StarletteHTTPException, http_exception_handler)
+    app.add_exception_handler(Exception, unhandled_exception_handler)

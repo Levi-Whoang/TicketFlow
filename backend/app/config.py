@@ -63,6 +63,7 @@ class Settings(BaseSettings):
     seed_admin_email: str = "admin@ticketflow.com"
     seed_admin_password: SecretStr = SecretStr("Admin123456!")
     seed_demo_password: SecretStr = SecretStr("Demo123456!!")
+    idempotency_ttl_hours: int = 24
 
 
 def _format_validation_errors(exc: ValidationError) -> list[str]:
@@ -148,6 +149,8 @@ def validate_runtime_settings(settings: Settings) -> Settings:
         errors.append("seed_admin_password: 长度必须在 12 到 128 个字符之间")
     if not 12 <= len(settings.seed_demo_password.get_secret_value()) <= 128:
         errors.append("seed_demo_password: 长度必须在 12 到 128 个字符之间")
+    if not 1 <= settings.idempotency_ttl_hours <= 720:
+        errors.append("idempotency_ttl_hours: 必须在 1 到 720 小时之间")
 
     development_db = urlparse(settings.database_url.get_secret_value()).path.strip("/")
     test_db = urlparse(settings.test_database_url.get_secret_value()).path.strip("/")

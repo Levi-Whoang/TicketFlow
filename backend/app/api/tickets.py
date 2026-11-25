@@ -2,7 +2,7 @@
 
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Query, Request, Response, status
+from fastapi import APIRouter, Depends, Header, Query, Request, Response, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps.auth import (
@@ -38,6 +38,10 @@ from app.api.schemas.tickets import (
 )
 from app.api.schemas.users import PaginationResponse
 from app.core.errors import ErrorResponse
+from app.domain.idempotency import (
+    IDEMPOTENCY_KEY_HEADER,
+    IDEMPOTENCY_REPLAYED_HEADER,
+)
 from app.models import User
 from app.repositories.tickets import TicketListFilters
 from app.services.ticket_workflow import (
@@ -89,28 +93,48 @@ def _request_id(request: Request) -> str | None:
     "",
     response_model=TicketDetailResponse,
     status_code=status.HTTP_201_CREATED,
-    summary="创建工单",
+    summary="创建工单（支持 Idempotency-Key 幂等）",
+    description=(
+        "必须提供 `Idempotency-Key` 请求头（16–128 位字母、数字或 `._-:`）。"
+        "同用户同键同请求体返回原工单并附加 `Idempotency-Replayed: true`；"
+        "同用户同键不同请求体返回 `409 BUSINESS_CONFLICT`。"
+    ),
     responses={
+        400: {"model": ErrorResponse, "description": "缺失或非法的 Idempotency-Key 请求头"},
+        409: {"model": ErrorResponse, "description": "幂等键已被用于不同的请求内容"},
         422: {"model": ErrorResponse, "description": "标题、描述或枚举参数校验失败"},
     },
 )
 async def create_ticket_endpoint(
     body: TicketCreateRequest,
     request: Request,
+    response: Response,
     actor: Annotated[User, Depends(get_employee_user)],
     session: Annotated[AsyncSession, Depends(get_async_session)],
+    idempotency_key: Annotated[
+        str | None,
+        Header(
+            alias=IDEMPOTENCY_KEY_HEADER,
+            description="客户端生成的唯一幂等键（16–128 字符，推荐 UUID）",
+        ),
+    ] = None,
 ) -> TicketDetailResponse:
-    """由当前登录员工提交新工单，初始状态固定为待受理（`pending_acceptance`）。"""
-    ticket = await create_ticket(
+    """由当前登录员工幂等提交新工单，初始状态固定为待受理（`pending_acceptance`）。"""
+    settings = request.app.state.settings
+    result = await create_ticket(
         session,
         actor,
         title=body.title,
         description=body.description,
         ticket_type=body.ticket_type,
         priority=body.priority,
+        idempotency_key=idempotency_key,
+        idempotency_ttl_hours=settings.idempotency_ttl_hours,
         request_id=_request_id(request),
     )
-    return TicketDetailResponse.from_ticket(ticket)
+    if result.replayed:
+        response.headers[IDEMPOTENCY_REPLAYED_HEADER] = "true"
+    return TicketDetailResponse.from_ticket(result.ticket)
 
 
 @router.get(

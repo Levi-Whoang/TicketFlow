@@ -88,7 +88,7 @@ async def test_mysql_concurrent_claim_allows_only_single_winner_and_pool_exclude
 
             created = await client.post(
                 "/api/v1/tickets",
-                headers=emp_headers,
+                headers={**emp_headers, "Idempotency-Key": "idem-conc-claim-ticket-01"},
                 json={
                     "title": "并发领取竞争压测工单",
                     "description": "5 名技术员同时点击领取",

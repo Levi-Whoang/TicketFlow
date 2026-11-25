@@ -144,7 +144,7 @@ async def test_transfer_ownership_loss_illegal_transitions_atomic_rollback_and_o
             async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
                 created = await client.post(
                     "/api/v1/tickets",
-                    headers=headers["emp"],
+                    headers={**headers["emp"], "Idempotency-Key": "idem-illegal-trans-00001"},
                     json={
                         "title": "权限与状态机边界测试工单",
                         "description": "验证分配、转派与非法流转",
