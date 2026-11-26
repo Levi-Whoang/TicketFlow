@@ -19,6 +19,7 @@ class ErrorCode(StrEnum):
     AUTHORIZATION_DENIED = "AUTHORIZATION_DENIED"
     RESOURCE_NOT_FOUND = "RESOURCE_NOT_FOUND"
     BUSINESS_CONFLICT = "BUSINESS_CONFLICT"
+    RATE_LIMIT_EXCEEDED = "RATE_LIMIT_EXCEEDED"
     INTERNAL_SERVER_ERROR = "INTERNAL_SERVER_ERROR"
 
 
@@ -46,12 +47,14 @@ class ApiError(Exception):
         code: ErrorCode = ErrorCode.INVALID_REQUEST,
         status_code: int = 400,
         details: list[dict[str, Any]] | None = None,
+        headers: dict[str, str] | None = None,
     ) -> None:
         super().__init__(message)
         self.message = message
         self.code = code
         self.status_code = status_code
         self.details = details or []
+        self.headers = headers or {}
 
 
 class AuthenticationError(ApiError):
@@ -98,6 +101,25 @@ class BusinessConflictError(ApiError):
         )
 
 
+class RateLimitExceededError(ApiError):
+    """请求频率超过限流阈值。"""
+
+    def __init__(
+        self,
+        *,
+        retry_after: int,
+        message: str = "请求过于频繁，请稍后重试",
+    ) -> None:
+        safe_retry = max(1, int(retry_after))
+        super().__init__(
+            message,
+            code=ErrorCode.RATE_LIMIT_EXCEEDED,
+            status_code=429,
+            details=[{"retry_after_seconds": safe_retry}],
+            headers={"Retry-After": str(safe_retry)},
+        )
+
+
 HTTP_ERROR_CODES = {
     400: ErrorCode.INVALID_REQUEST,
     401: ErrorCode.AUTHENTICATION_FAILED,
@@ -105,6 +127,7 @@ HTTP_ERROR_CODES = {
     404: ErrorCode.RESOURCE_NOT_FOUND,
     409: ErrorCode.BUSINESS_CONFLICT,
     422: ErrorCode.VALIDATION_ERROR,
+    429: ErrorCode.RATE_LIMIT_EXCEEDED,
     500: ErrorCode.INTERNAL_SERVER_ERROR,
 }
 
@@ -115,6 +138,7 @@ HTTP_ERROR_MESSAGES = {
     404: "资源不存在",
     409: "业务冲突",
     422: "请求参数校验失败",
+    429: "请求过于频繁，请稍后重试",
     500: "服务器内部错误",
 }
 
@@ -144,12 +168,15 @@ def api_error_handler(_request: Request, exc: Exception) -> JSONResponse:
     """处理业务异常。"""
     if not isinstance(exc, ApiError):
         raise exc
+    headers = dict(exc.headers)
+    if exc.status_code == 401 and "WWW-Authenticate" not in headers:
+        headers["WWW-Authenticate"] = "Bearer"
     return _error_response(
         exc.status_code,
         exc.code,
         exc.message,
         exc.details,
-        {"WWW-Authenticate": "Bearer"} if exc.status_code == 401 else None,
+        headers or None,
     )
 
 

@@ -64,6 +64,15 @@ class Settings(BaseSettings):
     seed_admin_password: SecretStr = SecretStr("Admin123456!")
     seed_demo_password: SecretStr = SecretStr("Demo123456!!")
     idempotency_ttl_hours: int = 24
+    stats_cache_ttl_seconds: int = 60
+
+    rate_limit_enabled: bool = True
+    rate_limit_login_max_requests: int = 10
+    rate_limit_login_window_seconds: int = 60
+    rate_limit_ticket_create_max_requests: int = 20
+    rate_limit_ticket_create_window_seconds: int = 60
+    rate_limit_comment_create_max_requests: int = 30
+    rate_limit_comment_create_window_seconds: int = 60
 
 
 def _format_validation_errors(exc: ValidationError) -> list[str]:
@@ -151,6 +160,18 @@ def validate_runtime_settings(settings: Settings) -> Settings:
         errors.append("seed_demo_password: 长度必须在 12 到 128 个字符之间")
     if not 1 <= settings.idempotency_ttl_hours <= 720:
         errors.append("idempotency_ttl_hours: 必须在 1 到 720 小时之间")
+    if not 1 <= settings.stats_cache_ttl_seconds <= 3600:
+        errors.append("stats_cache_ttl_seconds: 必须在 1 到 3600 秒之间")
+    for rl_field in (
+        "rate_limit_login_max_requests",
+        "rate_limit_login_window_seconds",
+        "rate_limit_ticket_create_max_requests",
+        "rate_limit_ticket_create_window_seconds",
+        "rate_limit_comment_create_max_requests",
+        "rate_limit_comment_create_window_seconds",
+    ):
+        if getattr(settings, rl_field) <= 0:
+            errors.append(f"{rl_field}: 必须大于 0")
 
     development_db = urlparse(settings.database_url.get_secret_value()).path.strip("/")
     test_db = urlparse(settings.test_database_url.get_secret_value()).path.strip("/")

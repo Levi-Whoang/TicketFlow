@@ -27,6 +27,25 @@ class Ticket(BaseModel):
             "created_at",
         ),
         Index(
+            "ix_tickets_submitted_deleted_updated",
+            "submitted_by_id",
+            "deleted_at",
+            "updated_at",
+        ),
+        Index(
+            "ix_tickets_deleted_status_updated",
+            "deleted_at",
+            "status",
+            "updated_at",
+        ),
+        Index(
+            "ix_tickets_deleted_created_type_status",
+            "deleted_at",
+            "created_at",
+            "ticket_type",
+            "status",
+        ),
+        Index(
             "ix_tickets_assignee_status_updated",
             "assignee_id",
             "status",
@@ -163,6 +182,7 @@ class AuditLog(Base):
         Index("ix_audit_logs_ticket_created", "ticket_id", "created_at"),
         Index("ix_audit_logs_actor_created", "actor_id", "created_at"),
         Index("ix_audit_logs_action_created", "action", "created_at"),
+        Index("ix_audit_logs_created_id", "created_at", "id"),
     )
 
     id: Mapped[int] = mapped_column(

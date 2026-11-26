@@ -13,6 +13,11 @@ from app.api.deps.auth import (
     require_roles,
 )
 from app.api.deps.database import get_async_session
+from app.api.deps.redis import (
+    enforce_comment_create_rate_limit,
+    enforce_ticket_create_rate_limit,
+    get_redis_client,
+)
 from app.api.schemas.tickets import (
     CommentCreateRequest,
     CommentListResponse,
@@ -44,6 +49,7 @@ from app.domain.idempotency import (
 )
 from app.models import User
 from app.repositories.tickets import TicketListFilters
+from app.services.statistics import invalidate_statistics_cache
 from app.services.ticket_workflow import (
     assign_ticket,
     claim_ticket,
@@ -103,6 +109,7 @@ def _request_id(request: Request) -> str | None:
         400: {"model": ErrorResponse, "description": "缺失或非法的 Idempotency-Key 请求头"},
         409: {"model": ErrorResponse, "description": "幂等键已被用于不同的请求内容"},
         422: {"model": ErrorResponse, "description": "标题、描述或枚举参数校验失败"},
+        429: {"model": ErrorResponse, "description": "建单频率超过限制，响应头包含 Retry-After"},
     },
 )
 async def create_ticket_endpoint(
@@ -120,6 +127,7 @@ async def create_ticket_endpoint(
     ] = None,
 ) -> TicketDetailResponse:
     """由当前登录员工幂等提交新工单，初始状态固定为待受理（`pending_acceptance`）。"""
+    await enforce_ticket_create_rate_limit(request, user_id=actor.id)
     settings = request.app.state.settings
     result = await create_ticket(
         session,
@@ -134,6 +142,8 @@ async def create_ticket_endpoint(
     )
     if result.replayed:
         response.headers[IDEMPOTENCY_REPLAYED_HEADER] = "true"
+    else:
+        await invalidate_statistics_cache(get_redis_client(request))
     return TicketDetailResponse.from_ticket(result.ticket)
 
 
@@ -263,6 +273,7 @@ async def update_ticket_endpoint(
         priority=body.priority,
         request_id=_request_id(request),
     )
+    await invalidate_statistics_cache(get_redis_client(request))
     return TicketDetailResponse.from_ticket(ticket)
 
 
@@ -293,6 +304,7 @@ async def adjust_ticket_priority_endpoint(
         reason=body.reason,
         request_id=_request_id(request),
     )
+    await invalidate_statistics_cache(get_redis_client(request))
     return TicketDetailResponse.from_ticket(ticket)
 
 
@@ -321,6 +333,7 @@ async def cancel_ticket_endpoint(
         reason=body.reason if body is not None else None,
         request_id=_request_id(request),
     )
+    await invalidate_statistics_cache(get_redis_client(request))
     return TicketDetailResponse.from_ticket(ticket)
 
 
@@ -350,6 +363,7 @@ async def reject_ticket_endpoint(
         reason=body.reason,
         request_id=_request_id(request),
     )
+    await invalidate_statistics_cache(get_redis_client(request))
     return TicketDetailResponse.from_ticket(ticket)
 
 
@@ -377,6 +391,7 @@ async def soft_delete_ticket_endpoint(
         reason=body.reason,
         request_id=_request_id(request),
     )
+    await invalidate_statistics_cache(get_redis_client(request))
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
@@ -419,6 +434,7 @@ async def list_ticket_comments_endpoint(
         404: {"model": ErrorResponse, "description": "工单不存在或不可见"},
         409: {"model": ErrorResponse, "description": "终态工单或待受理状态不允许对应评论动作"},
         422: {"model": ErrorResponse, "description": "评论内容或可见性枚举校验失败"},
+        429: {"model": ErrorResponse, "description": "评论频率超过限制，响应头包含 Retry-After"},
     },
 )
 async def create_ticket_comment_endpoint(
@@ -429,6 +445,7 @@ async def create_ticket_comment_endpoint(
     session: Annotated[AsyncSession, Depends(get_async_session)],
 ) -> CommentResponse:
     """向活动状态工单添加员工可见回复或内部处理备注。"""
+    await enforce_comment_create_rate_limit(request, user_id=actor.id)
     comment = await add_ticket_comment(
         session,
         actor,
@@ -437,6 +454,7 @@ async def create_ticket_comment_endpoint(
         visibility=body.visibility,
         request_id=_request_id(request),
     )
+    await invalidate_statistics_cache(get_redis_client(request))
     return CommentResponse.from_comment(comment)
 
 
@@ -471,6 +489,7 @@ async def assign_ticket_endpoint(
         reason=body.reason,
         request_id=_request_id(request),
     )
+    await invalidate_statistics_cache(get_redis_client(request))
     return TicketDetailResponse.from_ticket(ticket)
 
 
@@ -501,6 +520,7 @@ async def claim_ticket_endpoint(
         ticket_id,
         request_id=_request_id(request),
     )
+    await invalidate_statistics_cache(get_redis_client(request))
     return TicketDetailResponse.from_ticket(ticket)
 
 
@@ -538,6 +558,7 @@ async def transfer_ticket_endpoint(
         reason=body.reason,
         request_id=_request_id(request),
     )
+    await invalidate_statistics_cache(get_redis_client(request))
     return TicketDetailResponse.from_ticket(ticket)
 
 
@@ -568,6 +589,7 @@ async def start_ticket_endpoint(
         ticket_id,
         request_id=_request_id(request),
     )
+    await invalidate_statistics_cache(get_redis_client(request))
     return TicketDetailResponse.from_ticket(ticket)
 
 
@@ -601,6 +623,7 @@ async def resolve_ticket_endpoint(
         summary=body.summary,
         request_id=_request_id(request),
     )
+    await invalidate_statistics_cache(get_redis_client(request))
     return TicketDetailResponse.from_ticket(ticket)
 
 
@@ -633,6 +656,7 @@ async def close_ticket_endpoint(
         reason=body.reason if body is not None else None,
         request_id=_request_id(request),
     )
+    await invalidate_statistics_cache(get_redis_client(request))
     return TicketDetailResponse.from_ticket(ticket)
 
 
@@ -666,6 +690,7 @@ async def reopen_ticket_endpoint(
         reason=body.reason,
         request_id=_request_id(request),
     )
+    await invalidate_statistics_cache(get_redis_client(request))
     return TicketDetailResponse.from_ticket(ticket)
 
 

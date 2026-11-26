@@ -12,6 +12,7 @@ from app.core.errors import register_exception_handlers
 from app.core.logging import configure_logging
 from app.core.middleware import register_middleware
 from app.infrastructure.database import AsyncDatabase
+from app.infrastructure.redis_client import AsyncRedisClient
 
 APP_NAME = "TicketFlow"
 
@@ -28,11 +29,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         database = AsyncDatabase.create(
             runtime_settings.database_url.get_secret_value(),
         )
+        redis_client = AsyncRedisClient.create(
+            runtime_settings.redis_url.get_secret_value(),
+        )
         application.state.async_database = database
         application.state.async_session_factory = database.session_factory
+        application.state.redis_client = redis_client
         try:
             yield
         finally:
+            await redis_client.close()
             await database.dispose()
 
     application = FastAPI(

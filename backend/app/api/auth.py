@@ -11,6 +11,7 @@ from app.api.deps.auth import (
     get_initial_password_change_user,
 )
 from app.api.deps.database import get_async_session
+from app.api.deps.redis import enforce_login_rate_limit
 from app.api.schemas.auth import (
     InitialPasswordChangeRequest,
     InitialPasswordChangeResponse,
@@ -43,6 +44,7 @@ _AUTH_ERROR_RESPONSES: dict[int | str, dict[str, object]] = {
     response_model=LoginResponse,
     status_code=status.HTTP_200_OK,
     summary="用户名或邮箱登录",
+    dependencies=[Depends(enforce_login_rate_limit)],
     responses={
         401: {
             "model": ErrorResponse,
@@ -51,6 +53,10 @@ _AUTH_ERROR_RESPONSES: dict[int | str, dict[str, object]] = {
         422: {
             "model": ErrorResponse,
             "description": "请求参数校验失败",
+        },
+        429: {
+            "model": ErrorResponse,
+            "description": "登录请求频率超过限制，响应头包含 Retry-After",
         },
     },
 )

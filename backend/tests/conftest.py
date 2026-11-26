@@ -11,6 +11,7 @@ from sqlalchemy.orm import Session
 from alembic import command
 from app.config import Settings, load_settings
 from app.infrastructure.database import AsyncDatabase
+from app.infrastructure.redis_client import AsyncRedisClient, RedisKeys
 from app.infrastructure.sync_database import SyncDatabase
 
 BACKEND_ROOT = Path(__file__).resolve().parents[1]
@@ -121,20 +122,31 @@ def migrated_mysql_test_database(
         database.dispose()
 
 
+async def _clear_test_redis_prefix(redis_url: str) -> None:
+    redis_client = AsyncRedisClient.create(redis_url)
+    try:
+        await redis_client.scan_and_delete(f"{RedisKeys.PREFIX}:*")
+    finally:
+        await redis_client.close()
+
+
 @pytest.fixture
 async def async_mysql_session(
     mysql_test_settings: Settings,
     migrated_mysql_test_database: None,
 ) -> AsyncIterator[AsyncSession]:
-    """提供干净的真实 MySQL 异步 Session。"""
+    """提供干净的真实 MySQL 异步 Session 并清理测试 Redis 业务键前缀。"""
+    redis_url = mysql_test_settings.redis_url.get_secret_value()
     database = AsyncDatabase.create(
         mysql_test_settings.test_database_url.get_secret_value(),
     )
     await _reset_async_database(database, TEST_DATABASE_NAME)
+    await _clear_test_redis_prefix(redis_url)
     try:
         async with database.session_factory() as session:
             yield session
     finally:
+        await _clear_test_redis_prefix(redis_url)
         await _reset_async_database(database, TEST_DATABASE_NAME)
         await database.dispose()
 
