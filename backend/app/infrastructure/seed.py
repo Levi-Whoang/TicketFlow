@@ -7,8 +7,9 @@ from sqlalchemy.orm import Session
 
 from app.config import Settings, load_settings
 from app.core.security.passwords import hash_password
+from app.domain.sla import DEFAULT_SLA_RULES
 from app.infrastructure.sync_database import SyncDatabase
-from app.models import BUILTIN_ROLE_DETAILS, Role, User, UserRole
+from app.models import BUILTIN_ROLE_DETAILS, Role, SlaRule, User, UserRole
 
 
 @dataclass(frozen=True, slots=True)
@@ -28,6 +29,7 @@ class SeedSummary:
     users_created: int
     users_existing: int
     demo_seeded: bool
+    sla_rules_created: int = 0
 
 
 DEMO_ACCOUNT_SPECS: tuple[SeedAccountSpec, ...] = (
@@ -113,9 +115,37 @@ def _ensure_account(
     return True
 
 
+def seed_default_sla_rules(session: Session) -> int:
+    """幂等初始化 12 组默认（类型 × 优先级）SLA 规则模板，不覆盖已有配置。"""
+    existing_pairs = {
+        (rule.ticket_type, rule.priority) for rule in session.scalars(select(SlaRule)).all()
+    }
+    created = 0
+    for spec in DEFAULT_SLA_RULES:
+        pair = (spec.ticket_type.value, spec.priority.value)
+        if pair in existing_pairs:
+            continue
+        session.add(
+            SlaRule(
+                ticket_type=spec.ticket_type.value,
+                priority=spec.priority.value,
+                response_minutes=spec.response_minutes,
+                resolution_minutes=spec.resolution_minutes,
+                warning_before_minutes=spec.warning_before_minutes,
+                is_enabled=True,
+            ),
+        )
+        existing_pairs.add(pair)
+        created += 1
+    if created:
+        session.flush()
+    return created
+
+
 def seed_initial_accounts(session: Session, settings: Settings) -> SeedSummary:
-    """在同步事务内幂等初始化内置角色、管理员账号与可选演示账号。"""
+    """在同步事务内幂等初始化内置角色、默认 SLA 规则、管理员账号与可选演示账号。"""
     roles_by_code, roles_created = _ensure_builtin_roles(session)
+    sla_rules_created = seed_default_sla_rules(session)
 
     users_created = 0
     users_existing = 0
@@ -149,6 +179,7 @@ def seed_initial_accounts(session: Session, settings: Settings) -> SeedSummary:
         users_created=users_created,
         users_existing=users_existing,
         demo_seeded=settings.demo_seed_enabled,
+        sla_rules_created=sla_rules_created,
     )
 
 

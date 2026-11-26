@@ -13,6 +13,7 @@ from pydantic import (
     model_validator,
 )
 
+from app.api.schemas.sla import TicketSlaSummaryResponse
 from app.api.schemas.users import PaginationResponse
 from app.domain.tickets import (
     CommentVisibility,
@@ -473,6 +474,7 @@ class TicketDetailResponse(TicketSummaryResponse):
     cancel_reason: str | None
     rejected_at: datetime | None
     reject_reason: str | None
+    sla: TicketSlaSummaryResponse | None = None
 
     @classmethod
     def from_ticket(cls, ticket: Ticket) -> "TicketDetailResponse":
@@ -499,6 +501,11 @@ class TicketDetailResponse(TicketSummaryResponse):
             cancel_reason=ticket.cancel_reason,
             rejected_at=ticket.rejected_at,
             reject_reason=ticket.reject_reason,
+            sla=(
+                TicketSlaSummaryResponse.from_ticket_sla(ticket.sla)
+                if ticket.sla is not None
+                else None
+            ),
             created_at=ticket.created_at,
             updated_at=ticket.updated_at,
         )

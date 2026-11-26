@@ -65,12 +65,13 @@ class TicketRepository:
         self._session = session
 
     async def get_active_ticket(self, ticket_id: int) -> Ticket | None:
-        """按 ID 读取未软删除工单并预载提交人与处理人。"""
+        """按 ID 读取未软删除工单并预载提交人、处理人与 SLA 快照。"""
         result = await self._session.execute(
             select(Ticket)
             .options(
                 selectinload(Ticket.submitted_by),
                 selectinload(Ticket.assignee),
+                selectinload(Ticket.sla),
             )
             .where(Ticket.id == ticket_id, Ticket.deleted_at.is_(None)),
         )

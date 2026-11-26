@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+from sqlalchemy import update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -25,10 +26,11 @@ from app.domain.tickets import (
     can_view_internal_comments,
     can_view_ticket,
 )
-from app.models import Comment, IdempotencyRecord, Ticket, TicketStatusHistory, User
+from app.models import Comment, IdempotencyRecord, Ticket, TicketSla, TicketStatusHistory, User
 from app.repositories.idempotency import IdempotencyRepository
 from app.repositories.tickets import TicketListFilters, TicketRepository
 from app.services.audit import AuditAction, append_audit_log
+from app.services.sla import append_ticket_sla_snapshot
 
 
 def _utc_now_naive() -> datetime:
@@ -165,6 +167,13 @@ async def create_ticket(
                 response_resource_id=ticket_id,
                 expires_at=now + timedelta(hours=idempotency_ttl_hours),
             ),
+        )
+        await append_ticket_sla_snapshot(
+            session,
+            ticket_id=ticket_id,
+            ticket_type=ticket_type.value,
+            priority=priority.value,
+            created_at=now,
         )
         await session.commit()
     except IntegrityError:
@@ -510,11 +519,12 @@ async def add_ticket_comment(
 
     now = _utc_now_naive()
     is_current_assignee = "technician" in role_codes and ticket.assignee_id == actor.id
-    if (
+    record_first_response = (
         visibility == CommentVisibility.PUBLIC
         and is_current_assignee
         and ticket.first_response_at is None
-    ):
+    )
+    if record_first_response:
         ticket.first_response_at = now
 
     comment = Comment(
@@ -526,6 +536,16 @@ async def add_ticket_comment(
     try:
         session.add(comment)
         ticket.updated_at = now
+        if record_first_response:
+            await session.execute(
+                update(TicketSla)
+                .where(
+                    TicketSla.ticket_id == ticket.id,
+                    TicketSla.first_response_at.is_(None),
+                )
+                .values(first_response_at=now)
+                .execution_options(synchronize_session=False),
+            )
         await session.flush()
 
         audit_action = (

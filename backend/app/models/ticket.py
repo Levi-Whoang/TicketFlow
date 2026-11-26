@@ -1,7 +1,7 @@
 """工单、状态历史、评论与审计日志 ORM 模型。"""
 
 from datetime import datetime
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import JSON, BigInteger, DateTime, ForeignKey, Index, String, Text, func, text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
@@ -9,6 +9,9 @@ from sqlalchemy.orm import Mapped, mapped_column, relationship
 from app.domain.tickets import CommentVisibility, TicketPriority, TicketStatus
 from app.models.base import Base, BaseModel
 from app.models.user import User
+
+if TYPE_CHECKING:
+    from app.models.sla import TicketSla
 
 
 class Ticket(BaseModel):
@@ -85,6 +88,10 @@ class Ticket(BaseModel):
     comments: Mapped[list["Comment"]] = relationship(
         back_populates="ticket",
         order_by="Comment.id",
+    )
+    sla: Mapped["TicketSla | None"] = relationship(
+        back_populates="ticket",
+        uselist=False,
     )
 
 

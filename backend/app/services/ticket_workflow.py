@@ -1,7 +1,9 @@
 """工单分配、待分配池、并发安全领取、处理、解决、关闭、重开与状态历史服务。"""
 
+import logging
 from datetime import UTC, datetime
 
+from sqlalchemy import update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps.auth import get_user_role_codes
@@ -10,17 +12,41 @@ from app.core.errors import (
     BusinessConflictError,
     ResourceNotFoundError,
 )
+from app.domain.mail_templates import render_ticket_event_email
+from app.domain.notifications import NotificationType
 from app.domain.state_machine import (
     TicketAction,
     check_ticket_action_permission,
     validate_ticket_action,
 )
 from app.domain.tickets import TicketStatus
-from app.models import Ticket, TicketStatusHistory, User
+from app.models import Ticket, TicketSla, TicketStatusHistory, User
 from app.repositories.tickets import TicketListFilters, TicketRepository
 from app.repositories.users import UserRepository
 from app.services.audit import AuditAction, append_audit_log
+from app.services.notifications import append_notification
 from app.services.tickets import get_visible_ticket
+from app.tasks.celery_app import celery_app
+
+logger = logging.getLogger("ticketflow.workflow")
+
+
+def _dispatch_email_best_effort(
+    *,
+    to_emails: list[str],
+    subject: str,
+    body_text: str,
+) -> None:
+    """在业务事务提交后非阻塞投递邮件任务；Broker 异常绝不回滚已提交事务。"""
+    if not to_emails:
+        return
+    try:
+        celery_app.send_task(
+            "ticketflow.notifications.send_email",
+            args=[to_emails, subject, body_text],
+        )
+    except Exception:
+        logger.warning("异步邮件任务投递失败，业务状态与站内通知已提交")
 
 
 def _utc_now_naive() -> datetime:
@@ -91,8 +117,15 @@ async def assign_ticket(
         submitted_by_id=ticket.submitted_by_id,
         assignee_id=ticket.assignee_id,
     )
-    await _ensure_valid_technician(session, assignee_id)
+    target_tech = await _ensure_valid_technician(session, assignee_id)
     now = _utc_now_naive()
+    subject, body_text = render_ticket_event_email(
+        event_kind="assigned",
+        ticket_id=ticket_id,
+        ticket_title=ticket.title,
+        actor_username=actor.username,
+        detail=reason,
+    )
 
     try:
         updated = await repository.conditional_update_ticket(
@@ -134,10 +167,23 @@ async def assign_ticket(
             reason=reason,
             request_id=request_id,
         )
+        append_notification(
+            session,
+            recipient_id=assignee_id,
+            ticket_id=ticket_id,
+            notification_type=NotificationType.TICKET_ASSIGNED,
+            title=subject,
+            content=body_text,
+        )
         await session.commit()
     except Exception:
         await session.rollback()
         raise
+    _dispatch_email_best_effort(
+        to_emails=[target_tech.email],
+        subject=subject,
+        body_text=body_text,
+    )
     return await _reload_or_fail(session, repository, ticket_id)
 
 
@@ -243,8 +289,15 @@ async def transfer_ticket(
     old_status = ticket.status
     if new_assignee_id == old_assignee_id:
         raise BusinessConflictError("新处理人不能与当前处理人相同")
-    await _ensure_valid_technician(session, new_assignee_id)
+    target_tech = await _ensure_valid_technician(session, new_assignee_id)
     now = _utc_now_naive()
+    subject, body_text = render_ticket_event_email(
+        event_kind="transferred",
+        ticket_id=ticket_id,
+        ticket_title=ticket.title,
+        actor_username=actor.username,
+        detail=reason,
+    )
 
     try:
         updated = await repository.conditional_update_ticket(
@@ -274,10 +327,23 @@ async def transfer_ticket(
             reason=reason,
             request_id=request_id,
         )
+        append_notification(
+            session,
+            recipient_id=new_assignee_id,
+            ticket_id=ticket_id,
+            notification_type=NotificationType.TICKET_TRANSFERRED,
+            title=subject,
+            content=body_text,
+        )
         await session.commit()
     except Exception:
         await session.rollback()
         raise
+    _dispatch_email_best_effort(
+        to_emails=[target_tech.email],
+        subject=subject,
+        body_text=body_text,
+    )
     return await _reload_or_fail(session, repository, ticket_id)
 
 
@@ -362,6 +428,15 @@ async def resolve_ticket(
     )
     now = _utc_now_naive()
     first_resolved_at = ticket.first_resolved_at or now
+    submitter_id = ticket.submitted_by_id
+    submitter_email = ticket.submitted_by.email
+    subject, body_text = render_ticket_event_email(
+        event_kind="resolved",
+        ticket_id=ticket_id,
+        ticket_title=ticket.title,
+        actor_username=actor.username,
+        detail=summary,
+    )
     try:
         updated = await repository.conditional_update_ticket(
             ticket_id,
@@ -379,6 +454,15 @@ async def resolve_ticket(
             await session.rollback()
             raise BusinessConflictError("工单状态或处理人已变化，无法标记已解决")
 
+        await session.execute(
+            update(TicketSla)
+            .where(
+                TicketSla.ticket_id == ticket_id,
+                TicketSla.first_resolved_at.is_(None),
+            )
+            .values(first_resolved_at=first_resolved_at)
+            .execution_options(synchronize_session=False),
+        )
         session.add(
             TicketStatusHistory(
                 ticket_id=ticket_id,
@@ -400,10 +484,23 @@ async def resolve_ticket(
             reason=summary,
             request_id=request_id,
         )
+        append_notification(
+            session,
+            recipient_id=submitter_id,
+            ticket_id=ticket_id,
+            notification_type=NotificationType.TICKET_RESOLVED,
+            title=subject,
+            content=body_text,
+        )
         await session.commit()
     except Exception:
         await session.rollback()
         raise
+    _dispatch_email_best_effort(
+        to_emails=[submitter_email],
+        subject=subject,
+        body_text=body_text,
+    )
     return await _reload_or_fail(session, repository, ticket_id)
 
 
@@ -489,6 +586,15 @@ async def reopen_ticket(
         assignee_id=ticket.assignee_id,
     )
     now = _utc_now_naive()
+    assignee_id = ticket.assignee_id
+    assignee_email = ticket.assignee.email if ticket.assignee is not None else None
+    subject, body_text = render_ticket_event_email(
+        event_kind="reopened",
+        ticket_id=ticket_id,
+        ticket_title=ticket.title,
+        actor_username=actor.username,
+        detail=reason,
+    )
     try:
         updated = await repository.conditional_update_ticket(
             ticket_id,
@@ -518,14 +624,29 @@ async def reopen_ticket(
             entity_type="ticket",
             entity_id=ticket_id,
             before_data={"status": TicketStatus.PENDING_CONFIRMATION.value},
-            after_data={"status": next_status, "assignee_id": ticket.assignee_id},
+            after_data={"status": next_status, "assignee_id": assignee_id},
             reason=reason,
             request_id=request_id,
         )
+        if assignee_id is not None:
+            append_notification(
+                session,
+                recipient_id=assignee_id,
+                ticket_id=ticket_id,
+                notification_type=NotificationType.TICKET_REOPENED,
+                title=subject,
+                content=body_text,
+            )
         await session.commit()
     except Exception:
         await session.rollback()
         raise
+    if assignee_email is not None:
+        _dispatch_email_best_effort(
+            to_emails=[assignee_email],
+            subject=subject,
+            body_text=body_text,
+        )
     return await _reload_or_fail(session, repository, ticket_id)
 
 
