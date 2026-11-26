@@ -5,9 +5,9 @@ export const TOKEN_STORAGE_KEY = "ticketflow_access_token";
 export const MUST_CHANGE_PASSWORD_KEY = "ticketflow_must_change_password";
 
 export function resolveApiBaseUrl(): string {
-  const runtimeUrl = window.__TICKETFLOW_CONFIG__?.apiBaseUrl;
-  if (runtimeUrl !== undefined && runtimeUrl !== "") {
-    return runtimeUrl.replace(/\/+$/, "");
+  const cfg = window.__TICKETFLOW_CONFIG__;
+  if (cfg && Object.prototype.hasOwnProperty.call(cfg, "apiBaseUrl")) {
+    return (cfg.apiBaseUrl ?? "").replace(/\/+$/, "");
   }
   const envUrl = import.meta.env.VITE_API_BASE_URL;
   if (envUrl !== undefined && envUrl !== "") {

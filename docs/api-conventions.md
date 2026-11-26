@@ -1,22 +1,15 @@
 # TicketFlow API 与令牌失效约定
 
-> 更新时间：2026-11-17 14:47（Asia/Shanghai）  
-> 对应任务：`A-12`  
+> 更新时间：2026-11-26（Asia/Shanghai，按 `J-11` v1.0 最终实现校对）  
+> 对应任务：`A-12` / `J-11`  
 > 架构基线：[architecture.md](architecture.md)  
 > 数据模型：[data-model.md](data-model.md)  
 > 状态规则：[state-machine.md](state-machine.md)  
-> 状态：接口协议基线；认证和业务接口尚未实现
+> 状态：**全部 `/api/v1/*` 接口、JWT 失效、幂等、CORS、Redis 缓存（`X-Cache`）与限流（`429` + `Retry-After`）均已实现并验收**
 
 ## 1. 协议目标
 
-本文统一 TicketFlow 第一版 API 的路径、分页、时间、排序、认证、幂等和错误行为，确保前端、Swagger、测试和后续 Service 使用同一套协议。
-
-本文不代表接口已经存在。当前实际可访问接口只有：
-
-- `GET /health`
-- `GET /docs`
-- `GET /redoc`
-- `GET /openapi.json`
+本文统一 TicketFlow 第一版 API 的路径、分页、时间、排序、认证、幂等、缓存与限流错误行为，确保前端、Swagger、测试与后端 Service 使用同一套协议。本文列出的全部公开与 `/api/v1/*` 接口均已落地并在 OpenAPI `/docs` 暴露；统计接口附加 `X-Cache: HIT|MISS` 响应头，限流接口（登录、建单、评论）超限时返回 `429 RATE_LIMIT_EXCEEDED` 与 `Retry-After`。
 
 ## 2. 基础协议
 

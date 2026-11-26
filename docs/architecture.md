@@ -1,8 +1,8 @@
 # TicketFlow 后端架构与执行边界
 
-> 更新时间：2026-11-17 14:30（Asia/Shanghai）  
-> 对应任务：`A-09`  
-> 状态：设计基线；本文中的数据库、业务和 Celery 模块尚未全部实现
+> 更新时间：2026-11-26（Asia/Shanghai，按 `J-11` v1.0 最终实现校对）  
+> 对应任务：`A-09` / `J-11`  
+> 状态：**已全量实现并验收（v1.0.0）**；其中 `G-18` P2 事务 Outbox 明确延后
 
 ## 1. 目标与约束
 
@@ -27,21 +27,31 @@
 
 ## 2. 当前实现与规划边界
 
-### 2.1 已实现
+### 2.1 已实现（v1.0.0 最终代码结构）
 
 ```text
 backend/app/
-├── main.py                    # FastAPI 应用工厂和模块级 app
-├── run.py                     # 本地直接启动入口
-├── config.py                  # 类型化环境配置
+├── main.py                        # FastAPI 应用工厂、CORS、AsyncDatabase + AsyncRedisClient lifespan
+├── config.py                      # Settings 类型化配置、脱敏启动校验
 ├── api/
-│   ├── router.py              # 聚合路由
-│   └── health.py              # /health
-└── core/
-    ├── errors.py              # 统一错误模型与处理器
-    ├── logging.py             # JSON 日志配置
-    └── middleware.py          # 请求 ID 和访问日志中间件
+│   ├── router.py                  # 聚合业务路由
+│   ├── deps/{database,auth,redis}.py # 请求级 AsyncSession、JWT/RBAC、Redis 与限流依赖
+│   ├── schemas/{auth,users,tickets,notifications,sla,statistics,audit_logs}.py
+│   └── {health,auth,users,tickets,notifications,sla_rules,statistics,audit_logs}.py
+├── core/
+│   ├── errors.py                  # 统一错误响应（400/401/403/404/409/422/429/500 零泄露）
+│   ├── logging.py                 # 白名单单行 JSON 访问日志
+│   ├── middleware.py              # RequestContextMiddleware + CORSMiddleware
+│   └── security/{passwords,tokens,scopes}.py
+├── domain/                        # 纯领域规则：tickets、state_machine、idempotency、notifications、sla、mail_templates
+├── models/                        # SQLAlchemy 2.0 ORM：base、user、ticket、idempotency、notification、sla（12 张业务表）
+├── repositories/                  # users、tickets、idempotency、notifications、sla、statistics、audit_logs
+├── services/                      # auth、passwords、users、tickets、ticket_workflow、audit、notifications、sla、sla_scan、statistics、audit_logs
+├── infrastructure/                # database（asyncmy）、sync_database（pymysql）、mysql_timezone、redis_client、rate_limiter、mail、seed、bootstrap、demo_data、idempotency_cleanup
+└── tasks/                         # 独立同步 Celery：celery_app、ping、notifications、sla、maintenance（由 AST 测试强制隔离 FastAPI/AsyncSession）
 ```
+
+> 边界守卫：`backend/tests/test_architecture_boundaries.py` 通过 AST 扫描确保 `app/tasks/*`、`app/services/sla_scan.py` 与 `app/infrastructure/idempotency_cleanup.py` 绝不导入 `fastapi`、`starlette`、`sqlalchemy.ext.asyncio`、`app.api`、`app.main` 或 `app.infrastructure.database`。`G-18` P2 Outbox 明确延后，Redis 中断时外部邮件可能延迟或丢失。
 
 已具备应用工厂、健康检查、统一错误响应、请求 ID 和脱敏访问日志，但还没有用户、工单、数据库、Celery 或前端业务。
 

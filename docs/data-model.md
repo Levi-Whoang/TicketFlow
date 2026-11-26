@@ -1,9 +1,26 @@
 # TicketFlow 概念数据关系
 
-> 更新时间：2026-11-18 16:41（Asia/Shanghai）
-> 对应任务：`A-10`  
+> 更新时间：2026-11-26（Asia/Shanghai，按 `J-11` v1.0 最终实现校对）
+> 对应任务：`A-10` / `J-11`  
 > 架构基线：[architecture.md](architecture.md)  
-> 状态：概念模型与物理模型并行维护；用户、角色及关联表已在 MySQL 落地
+> 状态：**v1.0.0 物理模型与 Alembic 迁移 `9c4d7a1e2f80` 完全对齐**（12 张业务表已落库；`OUTBOX_EVENTS` 按 P2 延后未建表）
+
+## 0. v1.0.0 已落地物理表与核心索引清单（迁移 `9c4d7a1e2f80`）
+
+| 物理表 | 关键唯一约束 | 核心查询索引 |
+| --- | --- | --- |
+| `users` | `uq_users_username`、`uq_users_email` | 主键与唯一索引 |
+| `roles` | `uq_roles_code` | 主键与唯一索引 |
+| `user_roles` | 复合主键 `(user_id, role_id)` | 外键索引 |
+| `tickets` | 主键 `id` | `ix_tickets_status_updated_at`、`ix_tickets_submitted_deleted_created`、`ix_tickets_submitted_deleted_updated`、`ix_tickets_deleted_status_updated`、`ix_tickets_deleted_created_type_status`、`ix_tickets_assignee_status_updated`、`ix_tickets_type_priority`、`ix_tickets_created_at`、`ix_tickets_updated_at` |
+| `ticket_status_history` | 主键 `id` | `ix_ticket_status_history_ticket_created` |
+| `comments` | 主键 `id` | `ix_comments_ticket_visibility_created` |
+| `audit_logs` | 主键 `id` | `ix_audit_logs_ticket_created`、`ix_audit_logs_actor_created`、`ix_audit_logs_action_created`、`ix_audit_logs_created_id` |
+| `idempotency_records` | `uq_idempotency_user_key(user_id, idempotency_key)` | `ix_idempotency_records_expires_at` |
+| `notifications` | 主键 `id` | `ix_notifications_recipient_read_created(recipient_id, is_read, created_at)` |
+| `sla_rules` | `uq_sla_rules_type_priority(ticket_type, priority)` | 唯一索引 |
+| `ticket_sla` | `uq_ticket_sla_ticket_id(ticket_id)` | `ix_ticket_sla_response_due`、`ix_ticket_sla_resolution_due` |
+| `sla_events` | `uq_sla_events_dedup(ticket_id, sla_type, event_type, deadline_at)` | `ix_sla_events_ticket_sla_id` |
 
 ## 1. 文档目标
 

@@ -23,6 +23,8 @@ def test_env_example_loads() -> None:
     )
     assert settings.redis_url.get_secret_value().startswith("redis://")
     assert settings.cors_origins == [
+        "http://localhost:3000",
+        "http://127.0.0.1:3000",
         "http://localhost:5173",
         "http://127.0.0.1:5173",
     ]

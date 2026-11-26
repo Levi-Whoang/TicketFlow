@@ -1,0 +1,186 @@
+### TicketFlow 可执行 HTTP 演示集合（PyCharm HTTP Client / REST Client）
+@baseUrl = http://127.0.0.1:8765
+@idemKey = demo-ticket-idem-20261126-0001
+
+### 1. 健康检查
+GET {{baseUrl}}/health
+
+### 2. 员工登录并保存令牌
+POST {{baseUrl}}/api/v1/auth/login
+Content-Type: application/json
+
+{
+  "identifier": "employee1",
+  "password": "Demo123456!!"
+}
+
+> {% client.global.set("empToken", response.body.access_token); %}
+
+### 3. 管理员登录并保存令牌
+POST {{baseUrl}}/api/v1/auth/login
+Content-Type: application/json
+
+{
+  "identifier": "admin",
+  "password": "Admin123456!"
+}
+
+> {% client.global.set("adminToken", response.body.access_token); %}
+
+### 4. 技术员登录并保存令牌
+POST {{baseUrl}}/api/v1/auth/login
+Content-Type: application/json
+
+{
+  "identifier": "tech1",
+  "password": "Demo123456!!"
+}
+
+> {% client.global.set("techToken", response.body.access_token); %}
+
+### 5. 查询当前登录用户
+GET {{baseUrl}}/api/v1/auth/me
+Authorization: Bearer {{empToken}}
+
+### 6. 员工幂等创建工单（首次 201）
+POST {{baseUrl}}/api/v1/tickets
+Authorization: Bearer {{empToken}}
+Content-Type: application/json
+Idempotency-Key: {{idemKey}}
+
+{
+  "title": "无法连接公司研发测试数据库",
+  "description": "使用内网客户端连接 3307 端口时报连接超时。",
+  "ticket_type": "fault",
+  "priority": "high"
+}
+
+> {% client.global.set("ticketId", response.body.id); %}
+
+### 7. 同幂等键同内容重放（返回 201 + Idempotency-Replayed: true，同工单 ID）
+POST {{baseUrl}}/api/v1/tickets
+Authorization: Bearer {{empToken}}
+Content-Type: application/json
+Idempotency-Key: {{idemKey}}
+
+{
+  "title": "无法连接公司研发测试数据库",
+  "description": "使用内网客户端连接 3307 端口时报连接超时。",
+  "ticket_type": "fault",
+  "priority": "high"
+}
+
+### 8. 同幂等键不同内容冲突（预期 409 BUSINESS_CONFLICT）
+POST {{baseUrl}}/api/v1/tickets
+Authorization: Bearer {{empToken}}
+Content-Type: application/json
+Idempotency-Key: {{idemKey}}
+
+{
+  "title": "修改后的冲突标题",
+  "description": "使用内网客户端连接 3307 端口时报连接超时。",
+  "ticket_type": "fault",
+  "priority": "high"
+}
+
+### 9. 缺少幂等键创建工单（预期 400 INVALID_REQUEST）
+POST {{baseUrl}}/api/v1/tickets
+Authorization: Bearer {{empToken}}
+Content-Type: application/json
+
+{
+  "title": "缺少幂等键测试",
+  "description": "预期返回 400",
+  "ticket_type": "fault",
+  "priority": "low"
+}
+
+### 10. 管理员查询账号列表并获取 tech1 ID
+GET {{baseUrl}}/api/v1/users?page=1&page_size=20
+Authorization: Bearer {{adminToken}}
+
+> {%
+  const tech = response.body.items.find(u => u.username === "tech1");
+  if (tech) client.global.set("tech1Id", tech.id);
+%}
+
+### 11. 管理员分配工单给 tech1
+POST {{baseUrl}}/api/v1/tickets/{{ticketId}}/assign
+Authorization: Bearer {{adminToken}}
+Content-Type: application/json
+
+{
+  "assignee_id": {{tech1Id}},
+  "reason": "值班网络与数据库组优先响应"
+}
+
+### 12. 技术员查看站内通知
+GET {{baseUrl}}/api/v1/notifications?unread_only=true
+Authorization: Bearer {{techToken}}
+
+### 13. 技术员开始处理
+POST {{baseUrl}}/api/v1/tickets/{{ticketId}}/start
+Authorization: Bearer {{techToken}}
+
+### 14. 技术员添加内部备注（员工不可见）
+POST {{baseUrl}}/api/v1/tickets/{{ticketId}}/comments
+Authorization: Bearer {{techToken}}
+Content-Type: application/json
+
+{
+  "visibility": "internal",
+  "content": "排查发现防火墙策略未放通新工位网段。"
+}
+
+### 15. 技术员添加公开回复（记录首次响应时间）
+POST {{baseUrl}}/api/v1/tickets/{{ticketId}}/comments
+Authorization: Bearer {{techToken}}
+Content-Type: application/json
+
+{
+  "visibility": "public",
+  "content": "已放通您的工位网段白名单，请重新测试连接。"
+}
+
+### 16. 员工查看评论（预期只返回 public 回复，不包含内部备注）
+GET {{baseUrl}}/api/v1/tickets/{{ticketId}}/comments
+Authorization: Bearer {{empToken}}
+
+### 17. 技术员标记已解决
+POST {{baseUrl}}/api/v1/tickets/{{ticketId}}/resolve
+Authorization: Bearer {{techToken}}
+Content-Type: application/json
+
+{
+  "summary": "已更新安全组白名单并验证连接恢复正常"
+}
+
+### 18. 员工确认关闭工单
+POST {{baseUrl}}/api/v1/tickets/{{ticketId}}/close
+Authorization: Bearer {{empToken}}
+Content-Type: application/json
+
+{
+  "reason": "已验证连接成功，确认关闭"
+}
+
+### 19. 终态工单禁止重开（预期 409 BUSINESS_CONFLICT）
+POST {{baseUrl}}/api/v1/tickets/{{ticketId}}/reopen
+Authorization: Bearer {{empToken}}
+Content-Type: application/json
+
+{
+  "reason": "测试终态不可重开"
+}
+
+### 20. 管理员查看工单与 SLA 统计（连续执行两次可见 X-Cache: MISS -> HIT）
+GET {{baseUrl}}/api/v1/statistics/tickets
+Authorization: Bearer {{adminToken}}
+
+### 21. 员工越权访问统计接口（预期 403 AUTHORIZATION_DENIED）
+GET {{baseUrl}}/api/v1/statistics/tickets
+Authorization: Bearer {{empToken}}
+
+### 22. 管理员查询该工单只读审计日志
+GET {{baseUrl}}/api/v1/audit-logs?ticket_id={{ticketId}}
+Authorization: Bearer {{adminToken}}

@@ -1,10 +1,10 @@
 # TicketFlow 工单状态流转矩阵
 
-> 更新时间：2026-11-17 14:42（Asia/Shanghai）  
-> 对应任务：`A-11`  
+> 更新时间：2026-11-26（Asia/Shanghai，按 `J-11` v1.0 最终实现校对）  
+> 对应任务：`A-11` / `J-11`  
 > 架构基线：[architecture.md](architecture.md)  
 > 数据模型：[data-model.md](data-model.md)  
-> 状态：设计基线；状态机代码尚未实现
+> 状态：**已在 `backend/app/domain/state_machine.py` 与 `app/services/ticket_workflow.py` 全量落地并通过真实 MySQL 验收**
 
 ## 1. 目的
 
