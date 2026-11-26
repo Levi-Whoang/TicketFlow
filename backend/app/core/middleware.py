@@ -4,10 +4,16 @@ from time import perf_counter
 from uuid import uuid4
 
 from fastapi import FastAPI, Request
+from fastapi.middleware.cors import CORSMiddleware
 from starlette.middleware.base import BaseHTTPMiddleware, RequestResponseEndpoint
 from starlette.responses import Response
 
 from app.core.logging import REQUEST_ID_HEADER, request_logger
+
+DEFAULT_CORS_ORIGINS: list[str] = [
+    "http://localhost:5173",
+    "http://127.0.0.1:5173",
+]
 
 
 class RequestContextMiddleware(BaseHTTPMiddleware):
@@ -51,6 +57,23 @@ def _log_request(
     )
 
 
-def register_middleware(app: FastAPI) -> None:
-    """挂载应用中间件。"""
+def register_middleware(
+    app: FastAPI,
+    *,
+    cors_origins: list[str] | None = None,
+) -> None:
+    """挂载应用中间件（CORSMiddleware 位于最外层以确保预检与错误响应均带 CORS 头）。"""
     app.add_middleware(RequestContextMiddleware)
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=cors_origins if cors_origins is not None else DEFAULT_CORS_ORIGINS,
+        allow_credentials=True,
+        allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+        allow_headers=["Authorization", "Content-Type", "Accept", "Idempotency-Key"],
+        expose_headers=[
+            REQUEST_ID_HEADER,
+            "Idempotency-Replayed",
+            "Retry-After",
+            "X-Cache",
+        ],
+    )
