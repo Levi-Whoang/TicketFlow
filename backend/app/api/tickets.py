@@ -75,7 +75,7 @@ from app.services.tickets import (
 )
 
 router = APIRouter(
-    prefix="/api/v1/tickets",
+    prefix="/tickets",
     tags=["工单"],
     responses={
         401: {

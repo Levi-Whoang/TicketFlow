@@ -69,6 +69,7 @@ class TechnicianStatsFilters:
     created_from: datetime | None = None
     created_to: datetime | None = None
     ticket_type: str | None = None
+    priority: str | None = None
     include_inactive: bool = False
 
 
@@ -133,6 +134,11 @@ def _response_breached_expr(now: datetime) -> ColumnElement[bool]:
                 TicketSla.first_response_at.is_(None),
                 Ticket.status.in_(_OPEN_WORK_STATUSES),
                 TicketSla.response_due_at <= now,
+            ),
+            and_(
+                TicketSla.first_response_at.is_(None),
+                TicketSla.first_resolved_at.is_not(None),
+                TicketSla.first_resolved_at > TicketSla.response_due_at,
             ),
         ),
     )
@@ -217,8 +223,14 @@ class StatisticsRepository:
             TicketSla.first_resolved_at.is_not(None),
             TicketSla.first_resolved_at <= TicketSla.resolution_due_at,
             or_(
-                TicketSla.first_response_at.is_(None),
-                TicketSla.first_response_at <= TicketSla.response_due_at,
+                and_(
+                    TicketSla.first_response_at.is_not(None),
+                    TicketSla.first_response_at <= TicketSla.response_due_at,
+                ),
+                and_(
+                    TicketSla.first_response_at.is_(None),
+                    TicketSla.first_resolved_at <= TicketSla.response_due_at,
+                ),
             ),
         )
 
@@ -355,6 +367,8 @@ class StatisticsRepository:
             ticket_join_conditions.append(Ticket.created_at <= created_to)
         if filters.ticket_type is not None:
             ticket_join_conditions.append(Ticket.ticket_type == filters.ticket_type)
+        if filters.priority is not None:
+            ticket_join_conditions.append(Ticket.priority == filters.priority)
 
         user_conditions: list[ColumnElement[bool]] = [Role.code == "technician"]
         if not filters.include_inactive:

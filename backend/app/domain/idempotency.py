@@ -5,7 +5,7 @@ import json
 import re
 from typing import Any
 
-from app.core.errors import ApiError, ErrorCode
+from app.core.exceptions import ApiError, ErrorCode
 
 IDEMPOTENCY_KEY_HEADER = "Idempotency-Key"
 IDEMPOTENCY_REPLAYED_HEADER = "Idempotency-Replayed"

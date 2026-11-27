@@ -3,7 +3,7 @@
 from dataclasses import dataclass
 from enum import StrEnum
 
-from app.core.errors import AuthorizationError, BusinessConflictError
+from app.core.exceptions import AuthorizationError, BusinessConflictError
 from app.domain.tickets import (
     ACTIVE_TICKET_STATUSES,
     INTERNAL_NOTE_ALLOWED_STATUSES,
@@ -43,6 +43,12 @@ class ActionRule:
 
 
 ACTION_RULES: dict[TicketAction, ActionRule] = {
+    TicketAction.CREATE: ActionRule(
+        action=TicketAction.CREATE,
+        allowed_from_statuses=frozenset(),
+        target_status=TicketStatus.PENDING_ACCEPTANCE.value,
+        requires_unassigned=True,
+    ),
     TicketAction.ASSIGN: ActionRule(
         action=TicketAction.ASSIGN,
         allowed_from_statuses=frozenset({TicketStatus.PENDING_ACCEPTANCE.value}),
@@ -140,6 +146,11 @@ def check_ticket_action_permission(
     is_tech = "technician" in actor_roles
     is_submitter = submitted_by_id == actor_id
     is_current_assignee = is_tech and assignee_id == actor_id
+
+    if action == TicketAction.CREATE:
+        if "employee" not in actor_roles:
+            raise AuthorizationError("仅具备员工基础角色的账号可创建工单")
+        return
 
     if action in {
         TicketAction.ASSIGN,

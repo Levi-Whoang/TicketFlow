@@ -29,9 +29,11 @@ const techCacheStatus = ref<string>("MISS");
 const statsFilters = reactive<{
   ticket_type: TicketType | "";
   priority: TicketPriority | "";
+  createdRange: [Date, Date] | null;
 }>({
   ticket_type: "",
   priority: "",
+  createdRange: null,
 });
 
 const slaLoading = ref(false);
@@ -67,9 +69,14 @@ async function loadStatistics(): Promise<void> {
       statisticsApi.tickets({
         ticket_type: statsFilters.ticket_type,
         priority: statsFilters.priority,
+        created_from: statsFilters.createdRange?.[0]?.toISOString(),
+        created_to: statsFilters.createdRange?.[1]?.toISOString(),
       }),
       statisticsApi.technicians({
         ticket_type: statsFilters.ticket_type,
+        priority: statsFilters.priority,
+        created_from: statsFilters.createdRange?.[0]?.toISOString(),
+        created_to: statsFilters.createdRange?.[1]?.toISOString(),
       }),
     ]);
     ticketStats.value = tRes.data;
@@ -188,6 +195,16 @@ onMounted(() => {
               :value="key"
             />
           </el-select>
+        </el-form-item>
+        <el-form-item label="创建时间">
+          <el-date-picker
+            v-model="statsFilters.createdRange"
+            type="datetimerange"
+            range-separator="至"
+            start-placeholder="开始时间"
+            end-placeholder="结束时间"
+            style="width: 340px"
+          />
         </el-form-item>
         <el-form-item>
           <el-button type="primary" native-type="submit">筛选统计</el-button>

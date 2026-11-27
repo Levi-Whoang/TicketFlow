@@ -6,8 +6,8 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 
 from app import __version__
-from app.api.router import api_router
-from app.config import Settings, SettingsError, load_settings
+from app.api.router import build_api_router
+from app.config import Settings, SettingsError, load_settings, validate_runtime_settings
 from app.core.errors import register_exception_handlers
 from app.core.logging import configure_logging
 from app.core.middleware import DEFAULT_CORS_ORIGINS, register_middleware
@@ -17,23 +17,30 @@ from app.infrastructure.redis_client import AsyncRedisClient
 APP_NAME = "TicketFlow"
 
 
-def _resolve_initial_cors_origins(settings: Settings | None) -> list[str]:
+def _resolve_initial_runtime_defaults(
+    settings: Settings | None,
+) -> tuple[list[str], str]:
     if settings is not None:
-        return list(settings.cors_origins)
+        return list(settings.cors_origins), settings.api_prefix
     try:
-        return list(load_settings().cors_origins)
+        loaded = load_settings()
+        return list(loaded.cors_origins), loaded.api_prefix
     except SettingsError:
-        return list(DEFAULT_CORS_ORIGINS)
+        return list(DEFAULT_CORS_ORIGINS), "/api/v1"
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
     """创建 FastAPI 应用。"""
+    if settings is not None:
+        validate_runtime_settings(settings)
     configure_logging(settings.log_level if settings else "INFO")
-    cors_origins = _resolve_initial_cors_origins(settings)
+    cors_origins, api_prefix = _resolve_initial_runtime_defaults(settings)
 
     @asynccontextmanager
     async def lifespan(application: FastAPI) -> AsyncIterator[None]:
-        runtime_settings = settings or load_settings()
+        runtime_settings = (
+            validate_runtime_settings(settings) if settings is not None else load_settings()
+        )
         application.state.settings = runtime_settings
         configure_logging(runtime_settings.log_level)
         database = AsyncDatabase.create(
@@ -48,8 +55,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         try:
             yield
         finally:
-            await redis_client.close()
-            await database.dispose()
+            try:
+                await redis_client.close()
+            finally:
+                await database.dispose()
 
     application = FastAPI(
         title=APP_NAME,
@@ -61,7 +70,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     )
     register_middleware(application, cors_origins=cors_origins)
     register_exception_handlers(application)
-    application.include_router(api_router)
+    application.include_router(build_api_router(api_prefix))
     return application
 
 

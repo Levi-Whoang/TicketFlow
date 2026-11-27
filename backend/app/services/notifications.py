@@ -11,7 +11,7 @@ from app.repositories.notifications import NotificationRepository
 
 
 def _utc_now_naive() -> datetime:
-    return datetime.now(UTC).replace(tzinfo=None)
+    return datetime.now(UTC).replace(tzinfo=None, microsecond=0)
 
 
 def append_notification(

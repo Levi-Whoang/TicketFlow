@@ -161,7 +161,13 @@ async def test_real_mysql_session_dependency(
     )
     assert timezone_result.scalar_one() == "+00:00"
 
-    application = create_app(mysql_test_settings)
+    test_settings = mysql_test_settings.model_copy(
+        update={
+            "database_url": mysql_test_settings.test_database_url,
+            "sync_database_url": mysql_test_settings.test_sync_database_url,
+        },
+    )
+    application = create_app(test_settings)
 
     async def probe(
         session: Annotated[AsyncSession, Depends(get_async_session)],

@@ -8,7 +8,8 @@ from fastapi.middleware.cors import CORSMiddleware
 from starlette.middleware.base import BaseHTTPMiddleware, RequestResponseEndpoint
 from starlette.responses import Response
 
-from app.core.logging import REQUEST_ID_HEADER, request_logger
+from app.core.errors import build_unhandled_error_response
+from app.core.logging import REQUEST_ID_HEADER, request_id_var, request_logger
 
 DEFAULT_CORS_ORIGINS: list[str] = [
     "http://localhost:5173",
@@ -17,7 +18,7 @@ DEFAULT_CORS_ORIGINS: list[str] = [
 
 
 class RequestContextMiddleware(BaseHTTPMiddleware):
-    """生成请求 ID 并记录访问日志。"""
+    """生成请求 ID、绑定上下文追踪变量、捕获未处理异常并记录访问日志。"""
 
     async def dispatch(
         self,
@@ -27,16 +28,31 @@ class RequestContextMiddleware(BaseHTTPMiddleware):
         request_id = str(uuid4())
         request.state.request_id = request_id
         started_at = perf_counter()
+        token = request_id_var.set(request_id)
 
         try:
-            response = await call_next(request)
-        except Exception:
-            _log_request(request_id, request, 500, started_at)
-            raise
+            try:
+                response = await call_next(request)
+            except Exception:
+                request_logger.exception(
+                    "request_failed",
+                    extra={
+                        "request_id": request_id,
+                        "method": request.method,
+                        "path": request.url.path,
+                        "status_code": 500,
+                        "duration_ms": round((perf_counter() - started_at) * 1000, 2),
+                    },
+                )
+                response = build_unhandled_error_response()
+                response.headers[REQUEST_ID_HEADER] = request_id
+                return response
 
-        response.headers[REQUEST_ID_HEADER] = request_id
-        _log_request(request_id, request, response.status_code, started_at)
-        return response
+            response.headers[REQUEST_ID_HEADER] = request_id
+            _log_request(request_id, request, response.status_code, started_at)
+            return response
+        finally:
+            request_id_var.reset(token)
 
 
 def _log_request(
@@ -45,16 +61,17 @@ def _log_request(
     status_code: int,
     started_at: float,
 ) -> None:
-    request_logger.info(
-        "request_completed",
-        extra={
-            "request_id": request_id,
-            "method": request.method,
-            "path": request.url.path,
-            "status_code": status_code,
-            "duration_ms": round((perf_counter() - started_at) * 1000, 2),
-        },
-    )
+    log_extra = {
+        "request_id": request_id,
+        "method": request.method,
+        "path": request.url.path,
+        "status_code": status_code,
+        "duration_ms": round((perf_counter() - started_at) * 1000, 2),
+    }
+    if status_code >= 500:
+        request_logger.error("request_completed", extra=log_extra)
+    else:
+        request_logger.info("request_completed", extra=log_extra)
 
 
 def register_middleware(

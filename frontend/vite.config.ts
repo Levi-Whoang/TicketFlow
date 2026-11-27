@@ -9,6 +9,16 @@ export default defineConfig({
       "@": fileURLToPath(new URL("./src", import.meta.url)),
     },
   },
+  build: {
+    rollupOptions: {
+      output: {
+        manualChunks: {
+          "vue-vendor": ["vue", "vue-router", "pinia", "axios"],
+          "element-plus": ["element-plus", "@element-plus/icons-vue"],
+        },
+      },
+    },
+  },
   server: {
     host: "127.0.0.1",
     port: 5173,

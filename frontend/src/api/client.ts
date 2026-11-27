@@ -42,10 +42,16 @@ export class ApiClientError extends Error {
 }
 
 type UnauthorizedHandler = () => void;
+type ForbiddenHandler = () => void;
 let unauthorizedHandler: UnauthorizedHandler | null = null;
+let forbiddenHandler: ForbiddenHandler | null = null;
 
 export function registerUnauthorizedHandler(handler: UnauthorizedHandler): void {
   unauthorizedHandler = handler;
+}
+
+export function registerForbiddenHandler(handler: ForbiddenHandler): void {
+  forbiddenHandler = handler;
 }
 
 export const httpClient = axios.create({
@@ -103,6 +109,11 @@ function normalizeAxiosError(error: AxiosError<ApiErrorPayload>): ApiClientError
     const isAuthSubmit = path.includes("/auth/login") || path.includes("/auth/password");
     if (!isAuthSubmit && unauthorizedHandler) {
       unauthorizedHandler();
+    }
+  } else if (status === 403) {
+    const path = error.config?.url ?? "";
+    if (!path.includes("/auth/me") && forbiddenHandler) {
+      forbiddenHandler();
     }
   }
 

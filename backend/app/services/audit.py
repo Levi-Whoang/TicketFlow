@@ -9,7 +9,7 @@ from app.models import AuditLog
 
 
 class AuditAction(StrEnum):
-    """工单关键审计动作枚举（对齐 docs/state-machine.md §9.2）。"""
+    """工单与高危管理操作审计动作枚举（对齐 docs/state-machine.md §9.2 与产品需求 §4.6）。"""
 
     TICKET_CREATED = "ticket.created"
     TICKET_UPDATED = "ticket.updated"
@@ -26,6 +26,12 @@ class AuditAction(StrEnum):
     TICKET_SOFT_DELETED = "ticket.soft_deleted"
     TICKET_COMMENT_ADDED = "ticket.comment_added"
     TICKET_INTERNAL_NOTE_ADDED = "ticket.internal_note_added"
+    USER_CREATED = "user.created"
+    USER_STATUS_CHANGED = "user.status_changed"
+    USER_ROLES_UPDATED = "user.roles_updated"
+    USER_PASSWORD_RESET = "user.password_reset"
+    SLA_RULE_CREATED = "sla_rule.created"
+    SLA_RULE_UPDATED = "sla_rule.updated"
 
 
 def append_audit_log(

@@ -16,15 +16,11 @@ from app.core.security.tokens import (
     AccessTokenClaims,
     decode_access_token,
 )
+from app.domain.users import get_user_role_codes
 from app.models import BUILTIN_ROLE_DETAILS, User
 from app.repositories.users import UserRepository
 
 _BEARER = HTTPBearer(auto_error=False)
-
-
-def get_user_role_codes(user: User) -> set[str]:
-    """提取用户当前在数据库中生效的角色代码集合。"""
-    return {user_role.role.code for user_role in user.user_roles}
 
 
 async def _load_authenticated_user(

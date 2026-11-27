@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import argparse
+import logging
 from datetime import UTC, datetime, timedelta
 
+from redis import Redis as SyncRedis
 from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session
 
@@ -12,6 +14,7 @@ from app.config import Settings, load_settings
 from app.domain.notifications import NotificationType
 from app.domain.sla import compute_sla_deadlines
 from app.domain.tickets import CommentVisibility, TicketPriority, TicketStatus, TicketType
+from app.infrastructure.redis_client import RedisKeys
 from app.infrastructure.seed import run_seed
 from app.infrastructure.sync_database import SyncDatabase
 from app.models import (
@@ -25,6 +28,25 @@ from app.models import (
     User,
 )
 from app.services.audit import AuditAction
+
+logger = logging.getLogger("ticketflow.demo")
+
+
+def _invalidate_stats_cache_sync(settings: Settings) -> None:
+    """重置演示数据后递增 Redis 统计版本号，避免页面展示旧库缓存。"""
+    client: SyncRedis | None = None
+    try:
+        client = SyncRedis.from_url(
+            settings.redis_url.get_secret_value(),
+            socket_connect_timeout=1.0,
+            socket_timeout=1.0,
+        )
+        client.incr(RedisKeys.STATS_VERSION_KEY)
+    except Exception:
+        logger.warning("重置演示数据后刷新 Redis 统计缓存版本号失败，缓存将在 TTL 到期后失效")
+    finally:
+        if client is not None:
+            client.close()
 
 
 def _utc_now_naive() -> datetime:
@@ -83,6 +105,19 @@ def seed_demo_showcase(settings: Settings, *, reset: bool = False) -> int:
     db = SyncDatabase.create(settings.sync_database_url.get_secret_value())
     try:
         with db.session_factory() as session:
+            users = {u.username: u for u in session.scalars(select(User)).all()}
+            required_usernames = (
+                settings.seed_admin_username,
+                "employee1",
+                "employee2",
+                "tech1",
+                "tech2",
+            )
+            missing_users = [name for name in required_usernames if name not in users]
+            if missing_users:
+                missing_text = ", ".join(missing_users)
+                raise RuntimeError(f"演示数据所需种子账号缺失，已中止重置: {missing_text}")
+
             if reset:
                 session.execute(text("SET FOREIGN_KEY_CHECKS=0"))
                 for tbl in (
@@ -103,8 +138,7 @@ def seed_demo_showcase(settings: Settings, *, reset: bool = False) -> int:
             if existing_count > 0:
                 return 0
 
-            users = {u.username: u for u in session.scalars(select(User)).all()}
-            admin = users["admin"]
+            admin = users[settings.seed_admin_username]
             emp1 = users["employee1"]
             emp2 = users["employee2"]
             tech1 = users["tech1"]
@@ -286,6 +320,21 @@ def seed_demo_showcase(settings: Settings, *, reset: bool = False) -> int:
                     ),
                     TicketStatusHistory(
                         ticket_id=t5.id,
+                        actor_id=admin.id,
+                        from_status=TicketStatus.PENDING_ACCEPTANCE.value,
+                        to_status=TicketStatus.ASSIGNED.value,
+                        reason="指派桌面支持工程师处理",
+                        created_at=t5.assigned_at or now,
+                    ),
+                    TicketStatusHistory(
+                        ticket_id=t5.id,
+                        actor_id=tech2.id,
+                        from_status=TicketStatus.ASSIGNED.value,
+                        to_status=TicketStatus.IN_PROGRESS.value,
+                        created_at=(t5.assigned_at or now) + timedelta(minutes=5),
+                    ),
+                    TicketStatusHistory(
+                        ticket_id=t5.id,
                         actor_id=tech2.id,
                         from_status=TicketStatus.IN_PROGRESS.value,
                         to_status=TicketStatus.PENDING_CONFIRMATION.value,
@@ -299,6 +348,44 @@ def seed_demo_showcase(settings: Settings, *, reset: bool = False) -> int:
                         to_status=TicketStatus.CLOSED.value,
                         reason="屏幕共享正常，确认关闭",
                         created_at=t5.closed_at or now,
+                    ),
+                    TicketStatusHistory(
+                        ticket_id=t6.id,
+                        actor_id=emp1.id,
+                        from_status=TicketStatus.PENDING_ACCEPTANCE.value,
+                        to_status=TicketStatus.CANCELLED.value,
+                        reason=t6.cancel_reason,
+                        created_at=t6.cancelled_at or now,
+                    ),
+                    TicketStatusHistory(
+                        ticket_id=t7.id,
+                        actor_id=admin.id,
+                        from_status=TicketStatus.PENDING_ACCEPTANCE.value,
+                        to_status=TicketStatus.REJECTED.value,
+                        reason=t7.reject_reason,
+                        created_at=t7.rejected_at or now,
+                    ),
+                    AuditLog(
+                        actor_id=emp1.id,
+                        ticket_id=t6.id,
+                        action=AuditAction.TICKET_CANCELLED.value,
+                        entity_type="ticket",
+                        entity_id=t6.id,
+                        before_data={"status": TicketStatus.PENDING_ACCEPTANCE.value},
+                        after_data={"status": TicketStatus.CANCELLED.value},
+                        reason=t6.cancel_reason,
+                        created_at=t6.cancelled_at or now,
+                    ),
+                    AuditLog(
+                        actor_id=admin.id,
+                        ticket_id=t7.id,
+                        action=AuditAction.TICKET_REJECTED.value,
+                        entity_type="ticket",
+                        entity_id=t7.id,
+                        before_data={"status": TicketStatus.PENDING_ACCEPTANCE.value},
+                        after_data={"status": TicketStatus.REJECTED.value},
+                        reason=t7.reject_reason,
+                        created_at=t7.rejected_at or now,
                     ),
                     Comment(
                         ticket_id=t4.id,
@@ -333,6 +420,7 @@ def seed_demo_showcase(settings: Settings, *, reset: bool = False) -> int:
                 ],
             )
             session.commit()
+            _invalidate_stats_cache_sync(settings)
             return len(all_tickets)
     finally:
         db.dispose()

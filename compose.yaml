@@ -1,3 +1,7 @@
+x-backend-build: &backend-build
+  context: ./backend
+  dockerfile: Dockerfile
+
 x-backend-env: &backend-env
   APP_NAME: ${APP_NAME:-TicketFlow}
   APP_ENV: ${APP_ENV:-local}
@@ -9,19 +13,21 @@ x-backend-env: &backend-env
   TEST_DATABASE_URL: mysql+asyncmy://${MYSQL_USER:-ticketflow}:${MYSQL_PASSWORD:-ticketflow}@mysql:3306/ticketflow_test?charset=utf8mb4
   TEST_SYNC_DATABASE_URL: mysql+pymysql://${MYSQL_USER:-ticketflow}:${MYSQL_PASSWORD:-ticketflow}@mysql:3306/ticketflow_test?charset=utf8mb4
   REDIS_URL: redis://redis:6379/0
+  TEST_REDIS_URL: redis://redis:6379/15
   CELERY_BROKER_URL: redis://redis:6379/0
   CELERY_RESULT_BACKEND: redis://redis:6379/1
   JWT_SECRET_KEY: ${JWT_SECRET_KEY:-ticketflow-compose-default-secret-change-me-32chars}
   JWT_ALGORITHM: ${JWT_ALGORITHM:-HS256}
   ACCESS_TOKEN_EXPIRE_MINUTES: ${ACCESS_TOKEN_EXPIRE_MINUTES:-30}
-  SMTP_HOST: mailpit
-  SMTP_PORT: 1025
+  SMTP_HOST: ${COMPOSE_SMTP_HOST:-mailpit}
+  SMTP_PORT: ${COMPOSE_SMTP_PORT:-1025}
   SMTP_USERNAME: ${SMTP_USERNAME:-}
   SMTP_PASSWORD: ${SMTP_PASSWORD:-}
   SMTP_FROM_EMAIL: ${SMTP_FROM_EMAIL:-noreply@ticketflow.local}
-  SMTP_STARTTLS: "false"
+  SMTP_STARTTLS: ${SMTP_STARTTLS:-false}
   SMTP_TIMEOUT_SECONDS: ${SMTP_TIMEOUT_SECONDS:-10}
   CORS_ORIGINS: ${CORS_ORIGINS:-["http://localhost:3000","http://127.0.0.1:3000","http://localhost:5173","http://127.0.0.1:5173"]}
+  TRUSTED_PROXY_CIDRS: ${COMPOSE_TRUSTED_PROXY_CIDRS:-["127.0.0.1/32","::1/128","10.0.0.0/8","172.16.0.0/12","192.168.0.0/16"]}
   DEMO_SEED_ENABLED: ${DEMO_SEED_ENABLED:-true}
   SEED_ADMIN_USERNAME: ${SEED_ADMIN_USERNAME:-admin}
   SEED_ADMIN_EMAIL: ${SEED_ADMIN_EMAIL:-admin@ticketflow.com}
@@ -30,6 +36,16 @@ x-backend-env: &backend-env
   IDEMPOTENCY_TTL_HOURS: ${IDEMPOTENCY_TTL_HOURS:-24}
   STATS_CACHE_TTL_SECONDS: ${STATS_CACHE_TTL_SECONDS:-60}
   RATE_LIMIT_ENABLED: ${RATE_LIMIT_ENABLED:-true}
+  RATE_LIMIT_LOGIN_MAX_REQUESTS: ${RATE_LIMIT_LOGIN_MAX_REQUESTS:-10}
+  RATE_LIMIT_LOGIN_WINDOW_SECONDS: ${RATE_LIMIT_LOGIN_WINDOW_SECONDS:-60}
+  RATE_LIMIT_LOGIN_IDENTIFIER_MAX_REQUESTS: ${RATE_LIMIT_LOGIN_IDENTIFIER_MAX_REQUESTS:-20}
+  RATE_LIMIT_LOGIN_IDENTIFIER_WINDOW_SECONDS: ${RATE_LIMIT_LOGIN_IDENTIFIER_WINDOW_SECONDS:-60}
+  RATE_LIMIT_PASSWORD_CHANGE_MAX_REQUESTS: ${RATE_LIMIT_PASSWORD_CHANGE_MAX_REQUESTS:-5}
+  RATE_LIMIT_PASSWORD_CHANGE_WINDOW_SECONDS: ${RATE_LIMIT_PASSWORD_CHANGE_WINDOW_SECONDS:-60}
+  RATE_LIMIT_TICKET_CREATE_MAX_REQUESTS: ${RATE_LIMIT_TICKET_CREATE_MAX_REQUESTS:-20}
+  RATE_LIMIT_TICKET_CREATE_WINDOW_SECONDS: ${RATE_LIMIT_TICKET_CREATE_WINDOW_SECONDS:-60}
+  RATE_LIMIT_COMMENT_CREATE_MAX_REQUESTS: ${RATE_LIMIT_COMMENT_CREATE_MAX_REQUESTS:-30}
+  RATE_LIMIT_COMMENT_CREATE_WINDOW_SECONDS: ${RATE_LIMIT_COMMENT_CREATE_WINDOW_SECONDS:-60}
 
 services:
   mysql:
@@ -77,7 +93,7 @@ services:
       start_period: 5s
 
   mailpit:
-    image: axllent/mailpit:latest
+    image: axllent/mailpit:v1.22
     restart: unless-stopped
     ports:
       - "${SMTP_PORT:-1025}:1025"
@@ -93,9 +109,7 @@ services:
       start_period: 5s
 
   migrate:
-    build:
-      context: ./backend
-      dockerfile: Dockerfile
+    build: *backend-build
     image: ticketflow-backend:1.0.0
     restart: "no"
     environment: *backend-env
@@ -107,6 +121,7 @@ services:
         condition: service_healthy
 
   api:
+    build: *backend-build
     image: ticketflow-backend:1.0.0
     restart: unless-stopped
     environment: *backend-env
@@ -133,6 +148,7 @@ services:
       start_period: 10s
 
   worker:
+    build: *backend-build
     image: ticketflow-backend:1.0.0
     restart: unless-stopped
     environment: *backend-env
@@ -142,11 +158,11 @@ services:
         - CMD
         - python
         - -c
-        - "import os, redis; assert redis.from_url(os.environ['CELERY_BROKER_URL']).ping()"
-      interval: 15s
-      timeout: 5s
-      retries: 6
-      start_period: 10s
+        - "from app.tasks.celery_app import celery_app; assert celery_app.control.ping(timeout=4)"
+      interval: 20s
+      timeout: 8s
+      retries: 5
+      start_period: 15s
     depends_on:
       migrate:
         condition: service_completed_successfully
@@ -158,20 +174,31 @@ services:
         condition: service_healthy
 
   beat:
+    build: *backend-build
     image: ticketflow-backend:1.0.0
     restart: unless-stopped
     environment: *backend-env
-    command: ["celery", "-A", "app.tasks.celery_app", "beat", "--loglevel=info", "-s", "/tmp/celerybeat-schedule"]
+    command:
+      [
+        "celery",
+        "-A",
+        "app.tasks.celery_app",
+        "beat",
+        "--loglevel=info",
+        "-s",
+        "/tmp/celerybeat-schedule",
+        "--pidfile=/tmp/celerybeat.pid",
+      ]
     healthcheck:
       test:
         - CMD
         - python
         - -c
-        - "import os, redis; assert redis.from_url(os.environ['CELERY_BROKER_URL']).ping()"
+        - "import os; pid=int(open('/tmp/celerybeat.pid').read().strip()); os.kill(pid, 0)"
       interval: 15s
       timeout: 5s
       retries: 6
-      start_period: 10s
+      start_period: 15s
     depends_on:
       migrate:
         condition: service_completed_successfully
@@ -189,7 +216,7 @@ services:
     environment:
       API_BASE_URL: ${FRONTEND_API_BASE_URL:-}
     ports:
-      - "${FRONTEND_PORT:-3000}:80"
+      - "${FRONTEND_PORT:-3000}:8080"
     depends_on:
       api:
         condition: service_healthy
@@ -200,7 +227,7 @@ services:
         - -q
         - -O
         - /dev/null
-        - http://127.0.0.1/
+        - http://127.0.0.1:8080/
       interval: 10s
       timeout: 3s
       retries: 6

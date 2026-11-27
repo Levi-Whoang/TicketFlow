@@ -2,33 +2,51 @@
 
 from datetime import UTC, datetime
 
-from sqlalchemy import delete
+from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
 from app.config import Settings, load_settings
 from app.infrastructure.sync_database import SyncDatabase
 from app.models import IdempotencyRecord
 
+_CLEANUP_BATCH_SIZE = 1000
+
 
 def _utc_now_naive() -> datetime:
-    return datetime.now(UTC).replace(tzinfo=None)
+    return datetime.now(UTC).replace(tzinfo=None, microsecond=0)
 
 
 def purge_expired_idempotency_records(
     session: Session,
     *,
     now: datetime | None = None,
+    batch_size: int = _CLEANUP_BATCH_SIZE,
 ) -> int:
-    """在同步事务中删除已过期的幂等记录，保留未过期记录，可安全重复执行。"""
+    """在同步事务中按批次删除已过期的幂等记录，避免大表长事务锁表。"""
     cutoff = now if now is not None else _utc_now_naive()
     if cutoff.tzinfo is not None:
         cutoff = cutoff.astimezone(UTC).replace(tzinfo=None)
-    result = session.execute(
-        delete(IdempotencyRecord).where(IdempotencyRecord.expires_at <= cutoff),
-    )
-    deleted = int(getattr(result, "rowcount", 0) or 0)
-    session.commit()
-    return deleted
+    total_deleted = 0
+    while True:
+        batch_ids = list(
+            session.scalars(
+                select(IdempotencyRecord.id)
+                .where(IdempotencyRecord.expires_at <= cutoff)
+                .order_by(IdempotencyRecord.id.asc())
+                .limit(batch_size),
+            ).all(),
+        )
+        if not batch_ids:
+            break
+        result = session.execute(
+            delete(IdempotencyRecord).where(IdempotencyRecord.id.in_(batch_ids)),
+        )
+        deleted = int(getattr(result, "rowcount", 0) or 0)
+        session.commit()
+        total_deleted += deleted
+        if len(batch_ids) < batch_size:
+            break
+    return total_deleted
 
 
 def run_idempotency_cleanup(

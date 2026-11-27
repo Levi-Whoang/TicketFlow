@@ -35,6 +35,11 @@ class InMemoryMailSender:
         self.sent_messages.append(message)
 
 
+def _sanitize_header(value: str) -> str:
+    """移除邮件头中的换行控制字符，防止头注入与 ValueError 崩溃。"""
+    return " ".join(value.replace("\r", " ").replace("\n", " ").split())
+
+
 class SmtpMailSender:
     """基于标准库 smtplib 的 SMTP/Mailpit 发送适配器。"""
 
@@ -50,9 +55,9 @@ class SmtpMailSender:
         if not message.to_emails:
             return
         mime = MimeEmailMessage()
-        mime["From"] = message.from_email
-        mime["To"] = ", ".join(message.to_emails)
-        mime["Subject"] = message.subject
+        mime["From"] = _sanitize_header(message.from_email)
+        mime["To"] = ", ".join(_sanitize_header(addr) for addr in message.to_emails)
+        mime["Subject"] = _sanitize_header(message.subject)
         mime.set_content(message.body_text, subtype="plain", charset="utf-8")
 
         with smtplib.SMTP(self._host, self._port, timeout=self._timeout) as smtp:

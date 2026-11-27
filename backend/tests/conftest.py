@@ -1,9 +1,10 @@
 from collections.abc import AsyncIterator, Iterator
 from pathlib import Path
-from urllib.parse import urlparse
+from urllib.parse import urlparse, urlunparse
 
 import pytest
 from alembic.config import Config
+from pydantic import SecretStr
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
@@ -77,9 +78,17 @@ def _reset_sync_database(
             connection.execute(text("SET FOREIGN_KEY_CHECKS=1"))
 
 
+def _resolve_test_redis_url(settings: Settings) -> str:
+    """使用专用测试 Redis 库（默认 DB 15），避免测试清理误删开发用 Redis DB 0。"""
+    if settings.test_redis_url is not None:
+        return settings.test_redis_url.get_secret_value()
+    parsed = urlparse(settings.redis_url.get_secret_value())
+    return urlunparse(parsed._replace(path="/15"))
+
+
 @pytest.fixture(scope="session")
 def mysql_test_settings() -> Settings:
-    """加载并确认真实 MySQL 测试库配置。"""
+    """加载并确认真实 MySQL 测试库与独立测试 Redis 配置。"""
     settings = load_settings()
     async_name = _database_name(
         settings.test_database_url.get_secret_value(),
@@ -90,7 +99,14 @@ def mysql_test_settings() -> Settings:
 
     assert async_name == TEST_DATABASE_NAME
     assert sync_name == TEST_DATABASE_NAME
-    return settings
+    test_redis = SecretStr(_resolve_test_redis_url(settings))
+    return settings.model_copy(
+        update={
+            "app_env": "test",
+            "redis_url": test_redis,
+            "test_redis_url": test_redis,
+        },
+    )
 
 
 @pytest.fixture(scope="session")

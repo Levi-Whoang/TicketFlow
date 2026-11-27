@@ -4,8 +4,8 @@ from __future__ import annotations
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.deps.auth import get_user_role_codes
 from app.core.errors import AuthorizationError
+from app.domain.users import get_user_role_codes
 from app.models import AuditLog, User
 from app.repositories.audit_logs import AuditLogFilters, AuditLogRepository
 

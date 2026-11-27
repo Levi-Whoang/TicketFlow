@@ -5,9 +5,9 @@ import { ElMessage } from "element-plus";
 import AsyncStateBox from "@/components/AsyncStateBox.vue";
 import { extractErrorMessage, extractRequestId } from "@/api/client";
 import { notificationsApi } from "@/api/endpoints";
-import type { NotificationItem, NotificationType } from "@/api/types";
+import type { NotificationItem } from "@/api/types";
 import { useNotificationStore } from "@/stores/notifications";
-import { formatLocalTime, NOTIFICATION_LABELS } from "@/utils/format";
+import { formatLocalTime, getNotificationLabel } from "@/utils/format";
 
 const router = useRouter();
 const notificationStore = useNotificationStore();
@@ -28,7 +28,7 @@ async function loadNotifications(): Promise<void> {
     const res = await notificationsApi.list({
       page: page.value,
       page_size: 20,
-      unread_only: unreadOnly.value || undefined,
+      is_read: unreadOnly.value ? false : undefined,
     });
     items.value = res.items;
     total.value = res.pagination.total;
@@ -118,10 +118,10 @@ onMounted(() => {
               </el-tag>
             </template>
           </el-table-column>
-          <el-table-column label="类型" width="110">
+          <el-table-column label="类型" width="140">
             <template #default="{ row }">
               <el-tag size="small" effect="plain">
-                {{ NOTIFICATION_LABELS[row.notification_type as NotificationType] }}
+                {{ getNotificationLabel(row.notification_type) }}
               </el-tag>
             </template>
           </el-table-column>

@@ -15,11 +15,16 @@ export type CommentVisibility = "public" | "internal";
 
 export type NotificationType =
   | "ticket_assigned"
+  | "ticket_claimed"
   | "ticket_transferred"
+  | "ticket_commented"
   | "ticket_resolved"
+  | "ticket_closed"
   | "ticket_reopened"
-  | "sla_warning"
-  | "sla_breached";
+  | "sla_response_warning"
+  | "sla_response_breached"
+  | "sla_resolution_warning"
+  | "sla_resolution_breached";
 
 export interface Pagination {
   page: number;

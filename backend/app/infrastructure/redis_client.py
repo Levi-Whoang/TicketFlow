@@ -42,13 +42,19 @@ class AsyncRedisClient:
         self._client = client
 
     @classmethod
-    def create(cls, redis_url: str) -> AsyncRedisClient:
-        """从配置连接串构造异步 Redis 客户端。"""
+    def create(
+        cls,
+        redis_url: str,
+        *,
+        socket_connect_timeout: float = 0.5,
+        socket_timeout: float = 0.5,
+    ) -> AsyncRedisClient:
+        """从配置连接串构造异步 Redis 客户端，使用短超时避免阻塞在线请求。"""
         client = Redis.from_url(
             redis_url,
             decode_responses=True,
-            socket_connect_timeout=3,
-            socket_timeout=3,
+            socket_connect_timeout=socket_connect_timeout,
+            socket_timeout=socket_timeout,
         )
         return cls(client)
 

@@ -115,7 +115,7 @@ Content-Type: application/json
 }
 
 ### 12. 技术员查看站内通知
-GET {{baseUrl}}/api/v1/notifications?unread_only=true
+GET {{baseUrl}}/api/v1/notifications?is_read=false
 Authorization: Bearer {{techToken}}
 
 ### 13. 技术员开始处理

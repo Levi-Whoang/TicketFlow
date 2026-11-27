@@ -1,4 +1,4 @@
-"""聚合业务路由。"""
+"""聚合业务路由（支持按配置动态挂载 API_PREFIX，/health 固定位于根路径）。"""
 
 from fastapi import APIRouter
 
@@ -11,14 +11,25 @@ from app.api.statistics import router as statistics_router
 from app.api.tickets import router as tickets_router
 from app.api.users import router as users_router
 
-api_router = APIRouter()
-api_router.include_router(health_router)
-api_router.include_router(auth_router)
-api_router.include_router(users_router)
-api_router.include_router(tickets_router)
-api_router.include_router(notifications_router)
-api_router.include_router(sla_rules_router)
-api_router.include_router(statistics_router)
-api_router.include_router(audit_logs_router)
 
-__all__ = ["api_router"]
+def build_api_router(api_prefix: str = "/api/v1") -> APIRouter:
+    """按给定前缀构建完整聚合路由。"""
+    root = APIRouter()
+    root.include_router(health_router)
+
+    versioned = APIRouter(prefix=api_prefix)
+    versioned.include_router(auth_router)
+    versioned.include_router(users_router)
+    versioned.include_router(tickets_router)
+    versioned.include_router(notifications_router)
+    versioned.include_router(sla_rules_router)
+    versioned.include_router(statistics_router)
+    versioned.include_router(audit_logs_router)
+
+    root.include_router(versioned)
+    return root
+
+
+api_router = build_api_router()
+
+__all__ = ["api_router", "build_api_router"]

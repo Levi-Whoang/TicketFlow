@@ -146,11 +146,33 @@ const canCloseOrReopen = computed(
       ticket.value && isSubmitter.value && ticket.value.status === "pending_confirmation",
     ),
 );
-const canAddInternalNote = computed(() => Boolean(auth.isAdmin || isCurrentAssignee.value));
+const canAddInternalNote = computed(() =>
+  Boolean(
+    ticket.value &&
+      ["assigned", "in_progress", "pending_confirmation"].includes(ticket.value.status) &&
+      ticket.value.assignee &&
+      (auth.isAdmin || isCurrentAssignee.value),
+  ),
+);
 const canPostPublicComment = computed(() => {
   if (!ticket.value || !isActiveStatus.value) return false;
   return isSubmitter.value || isCurrentAssignee.value || auth.isAdmin;
 });
+const assignableTechnicians = computed(() => {
+  if (assignMode.value === "transfer" && ticket.value?.assignee) {
+    const currentId = ticket.value.assignee.id;
+    return technicians.value.filter((tech) => tech.id !== currentId);
+  }
+  return technicians.value;
+});
+
+function handleGoBack(): void {
+  if (window.history.length > 1) {
+    router.back();
+  } else {
+    void router.push(auth.defaultHomePath);
+  }
+}
 
 const reasonDialogTitle = computed(() => {
   const titles: Record<ReasonAction, string> = {
@@ -430,7 +452,7 @@ onMounted(() => {
           工单详情 <span v-if="ticket" class="mono-text">#{{ ticket.id }}</span>
         </h2>
       </div>
-      <el-button @click="router.back()">返回上一页</el-button>
+      <el-button @click="handleGoBack">返回上一页</el-button>
     </div>
 
     <AsyncStateBox :loading="loading" :error="error" :request-id="requestId" @retry="loadAll">
@@ -728,7 +750,7 @@ onMounted(() => {
             style="width: 100%"
           >
             <el-option
-              v-for="tech in technicians"
+              v-for="tech in assignableTechnicians"
               :key="tech.id"
               :label="`${tech.username} (${tech.email})`"
               :value="tech.id"

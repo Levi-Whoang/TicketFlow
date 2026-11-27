@@ -22,7 +22,7 @@ from app.services.notifications import (
 )
 
 router = APIRouter(
-    prefix="/api/v1/notifications",
+    prefix="/notifications",
     tags=["站内通知"],
     responses={
         401: {"model": ErrorResponse, "description": "未登录、令牌无效或已失效"},

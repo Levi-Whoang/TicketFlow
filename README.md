@@ -42,7 +42,7 @@
 | 技术员 | `tech1` / `tech1@ticketflow.com` | `Demo123456!!` | 待领取池并发领取、处理工作台、内部备注/公开回复 |
 | 技术员 | `tech2` / `tech2@ticketflow.com` | `Demo123456!!` | 用于演示转派与并发抢单竞争 |
 
-> **安全提醒**：生产部署请务必将 `DEMO_SEED_ENABLED=false`、`DEBUG=false`、`APP_ENV=production`，并替换 `JWT_SECRET_KEY`、`MYSQL_ROOT_PASSWORD` 与 `SEED_ADMIN_PASSWORD`。
+> **安全提醒**：`.env.example` 内置了与上表一致的本地开发演示口令，复制为 `.env` 即可直接开箱登录。生产部署请务必设置 `APP_ENV=production`、`DEBUG=false`、`DEMO_SEED_ENABLED=false`，并替换 `JWT_SECRET_KEY`、`MYSQL_ROOT_PASSWORD`、`SEED_ADMIN_PASSWORD` 与 `SEED_DEMO_PASSWORD`（后端启动校验器在生产模式下会自动拒绝弱/默认口令与演示数据播种）；如需在 Compose 下对接外部 SMTP，请配置 `COMPOSE_SMTP_HOST` / `COMPOSE_SMTP_PORT` / `SMTP_STARTTLS`。
 
 ---
 

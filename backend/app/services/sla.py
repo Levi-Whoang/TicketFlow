@@ -8,8 +8,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.errors import ApiError, BusinessConflictError, ErrorCode, ResourceNotFoundError
 from app.domain.sla import DEFAULT_SLA_RULE_MAP, compute_sla_deadlines
 from app.domain.tickets import TicketPriority, TicketType
-from app.models import SlaRule, TicketSla
+from app.models import SlaRule, TicketSla, User
 from app.repositories.sla import SlaRepository
+from app.services.audit import AuditAction, append_audit_log
 
 
 def _validate_rule_consistency(
@@ -34,6 +35,17 @@ def _validate_rule_consistency(
         )
 
 
+def _sla_rule_snapshot(rule: SlaRule) -> dict[str, object]:
+    return {
+        "ticket_type": rule.ticket_type,
+        "priority": rule.priority,
+        "response_minutes": rule.response_minutes,
+        "resolution_minutes": rule.resolution_minutes,
+        "warning_before_minutes": rule.warning_before_minutes,
+        "is_enabled": rule.is_enabled,
+    }
+
+
 async def append_ticket_sla_snapshot(
     session: AsyncSession,
     *,
@@ -41,10 +53,12 @@ async def append_ticket_sla_snapshot(
     ticket_type: str,
     priority: str,
     created_at: datetime,
-) -> TicketSla:
-    """建单时按当前启用 SLA 规则（缺失时回落默认规格）固化独立快照，不主动提交。"""
-    rule = await SlaRepository(session).get_enabled_rule(ticket_type, priority)
+) -> TicketSla | None:
+    """建单时按当前 SLA 规则固化独立快照；若规则存在但已停用则不创建 SLA 快照。"""
+    rule = await SlaRepository(session).get_rule_by_type_and_priority(ticket_type, priority)
     if rule is not None:
+        if not rule.is_enabled:
+            return None
         response_minutes = rule.response_minutes
         resolution_minutes = rule.resolution_minutes
         warning_before_minutes = rule.warning_before_minutes
@@ -93,6 +107,8 @@ async def create_sla_rule(
     resolution_minutes: int,
     warning_before_minutes: int,
     is_enabled: bool = True,
+    actor: User | None = None,
+    request_id: str | None = None,
 ) -> SlaRule:
     _validate_rule_consistency(
         response_minutes=response_minutes,
@@ -109,10 +125,25 @@ async def create_sla_rule(
     )
     session.add(rule)
     try:
+        await session.flush()
+        append_audit_log(
+            session,
+            actor_id=actor.id if actor is not None else None,
+            ticket_id=None,
+            action=AuditAction.SLA_RULE_CREATED,
+            entity_type="sla_rule",
+            entity_id=rule.id,
+            before_data=None,
+            after_data=_sla_rule_snapshot(rule),
+            request_id=request_id,
+        )
         await session.commit()
     except IntegrityError:
         await session.rollback()
         raise BusinessConflictError("相同工单类型与优先级的 SLA 规则已存在") from None
+    except Exception:
+        await session.rollback()
+        raise
     await session.refresh(rule)
     return rule
 
@@ -125,12 +156,15 @@ async def update_sla_rule(
     resolution_minutes: int | None = None,
     warning_before_minutes: int | None = None,
     is_enabled: bool | None = None,
+    actor: User | None = None,
+    request_id: str | None = None,
 ) -> SlaRule:
-    """修改 SLA 规则模板；只作用于后续新建工单，绝不修改既有工单的 TicketSla 快照。"""
+    """修改 SLA 规则模板并写入审计日志；只作用于后续新建工单，绝不修改既有快照。"""
     rule = await SlaRepository(session).get_rule(rule_id)
     if rule is None:
         raise ResourceNotFoundError("SLA 规则不存在")
 
+    before = _sla_rule_snapshot(rule)
     next_response = response_minutes if response_minutes is not None else rule.response_minutes
     next_resolution = (
         resolution_minutes if resolution_minutes is not None else rule.resolution_minutes
@@ -151,6 +185,17 @@ async def update_sla_rule(
     rule.warning_before_minutes = next_warning
     if is_enabled is not None:
         rule.is_enabled = is_enabled
+    append_audit_log(
+        session,
+        actor_id=actor.id if actor is not None else None,
+        ticket_id=None,
+        action=AuditAction.SLA_RULE_UPDATED,
+        entity_type="sla_rule",
+        entity_id=rule.id,
+        before_data=before,
+        after_data=_sla_rule_snapshot(rule),
+        request_id=request_id,
+    )
     await session.commit()
     await session.refresh(rule)
     return rule

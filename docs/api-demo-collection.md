@@ -2,7 +2,7 @@
 
 > 对应任务：`J-12`
 > 配套可执行文件：[ticketflow.http](ticketflow.http)（可直接在 PyCharm HTTP Client 或 VS Code REST Client 中按顺序一键点击执行）
-> Swagger UI 地址：`http://127.0.0.1:8765/docs`（Compose 全栈模式下亦可访问 `http://127.0.0.1:8080/docs`）
+> Swagger UI 地址：`http://127.0.0.1:8765/docs`（Compose 全栈模式下亦可访问 `http://127.0.0.1:3000/docs`）
 
 ## 1. Swagger 交互演示推荐顺序
 

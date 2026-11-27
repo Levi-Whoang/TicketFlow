@@ -1,12 +1,12 @@
 """工单分配、待分配池、并发安全领取、处理、解决、关闭、重开与状态历史服务。"""
 
+import asyncio
 import logging
 from datetime import UTC, datetime
 
-from sqlalchemy import update
+from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.deps.auth import get_user_role_codes
 from app.core.errors import (
     AuthorizationError,
     BusinessConflictError,
@@ -19,38 +19,38 @@ from app.domain.state_machine import (
     check_ticket_action_permission,
     validate_ticket_action,
 )
-from app.domain.tickets import TicketStatus
-from app.models import Ticket, TicketSla, TicketStatusHistory, User
+from app.domain.tickets import CommentVisibility, TicketStatus, can_view_ticket
+from app.domain.users import get_user_role_codes
+from app.models import Comment, Role, Ticket, TicketSla, TicketStatusHistory, User, UserRole
 from app.repositories.tickets import TicketListFilters, TicketRepository
 from app.repositories.users import UserRepository
 from app.services.audit import AuditAction, append_audit_log
 from app.services.notifications import append_notification
 from app.services.tickets import get_visible_ticket
-from app.tasks.celery_app import celery_app
+from app.tasks.celery_app import send_email_notification_sync
 
 logger = logging.getLogger("ticketflow.workflow")
 
 
-def _dispatch_email_best_effort(
+async def _dispatch_email_best_effort(
     *,
     to_emails: list[str],
     subject: str,
     body_text: str,
 ) -> None:
-    """在业务事务提交后非阻塞投递邮件任务；Broker 异常绝不回滚已提交事务。"""
+    """在业务事务提交后通过线程池非阻塞投递邮件任务；Broker 异常绝不回滚已提交事务。"""
     if not to_emails:
         return
-    try:
-        celery_app.send_task(
-            "ticketflow.notifications.send_email",
-            args=[to_emails, subject, body_text],
-        )
-    except Exception:
-        logger.warning("异步邮件任务投递失败，业务状态与站内通知已提交")
+    await asyncio.to_thread(
+        send_email_notification_sync,
+        to_emails=to_emails,
+        subject=subject,
+        body_text=body_text,
+    )
 
 
 def _utc_now_naive() -> datetime:
-    return datetime.now(UTC).replace(tzinfo=None)
+    return datetime.now(UTC).replace(tzinfo=None, microsecond=0)
 
 
 async def _ensure_valid_technician(session: AsyncSession, user_id: int) -> User:
@@ -60,14 +60,23 @@ async def _ensure_valid_technician(session: AsyncSession, user_id: int) -> User:
     return target
 
 
+async def _load_active_admins(session: AsyncSession) -> list[User]:
+    result = await session.scalars(
+        select(User)
+        .join(UserRole, UserRole.user_id == User.id)
+        .join(Role, Role.id == UserRole.role_id)
+        .where(Role.code == "admin", User.is_active.is_(True))
+        .order_by(User.id.asc()),
+    )
+    return list(result.all())
+
+
 async def _reload_or_fail(
-    session: AsyncSession,
+    _session: AsyncSession,
     repository: TicketRepository,
     ticket_id: int,
 ) -> Ticket:
-    for obj in list(session.identity_map.values()):
-        if isinstance(obj, Ticket) and obj.id == ticket_id:
-            session.expire(obj)
+    repository.expire_ticket_state(ticket_id)
     reloaded = await repository.get_active_ticket(ticket_id)
     if reloaded is None:
         raise RuntimeError("工单流转提交后未能重新读取")
@@ -179,7 +188,7 @@ async def assign_ticket(
     except Exception:
         await session.rollback()
         raise
-    _dispatch_email_best_effort(
+    await _dispatch_email_best_effort(
         to_emails=[target_tech.email],
         subject=subject,
         body_text=body_text,
@@ -194,18 +203,40 @@ async def claim_ticket(
     *,
     request_id: str | None = None,
 ) -> Ticket:
-    """技术人员通过 MySQL 原子条件更新主动领取待受理工单（并发仅一人成功）。"""
+    """技术人员通过 MySQL 原子条件更新主动领取待受理工单（并发仅一人成功并通知提交人）。"""
+    actor_id = actor.id
+    actor_username = actor.username
     role_codes = get_user_role_codes(actor)
     check_ticket_action_permission(
         TicketAction.CLAIM,
-        actor_id=actor.id,
+        actor_id=actor_id,
         actor_roles=role_codes,
         submitted_by_id=0,
         assignee_id=None,
     )
     repository = TicketRepository(session)
+    existing = await repository.get_active_ticket(ticket_id)
+    if existing is None or not can_view_ticket(
+        status=existing.status,
+        submitted_by_id=existing.submitted_by_id,
+        assignee_id=existing.assignee_id,
+        is_deleted=existing.deleted_at is not None,
+        user_id=actor_id,
+        role_codes=role_codes,
+    ):
+        raise ResourceNotFoundError("工单不存在")
+    if existing.status != TicketStatus.PENDING_ACCEPTANCE.value or existing.assignee_id is not None:
+        raise BusinessConflictError("工单已被他人领取或当前状态不可领取")
+
     now = _utc_now_naive()
     next_status = TicketStatus.ASSIGNED.value
+    notify_email: str | None = None
+    notify_subject = ""
+    notify_body = ""
+    ticket_title = existing.title
+    submitter_id = existing.submitted_by_id
+    submitter_active = existing.submitted_by is not None and existing.submitted_by.is_active
+    submitter_email = existing.submitted_by.email if existing.submitted_by is not None else None
 
     try:
         updated = await repository.conditional_update_ticket(
@@ -214,7 +245,7 @@ async def claim_ticket(
             expected_assignee_id=None,
             check_assignee=True,
             values={
-                "assignee_id": actor.id,
+                "assignee_id": actor_id,
                 "status": next_status,
                 "assigned_at": now,
                 "updated_at": now,
@@ -222,14 +253,12 @@ async def claim_ticket(
         )
         if not updated:
             await session.rollback()
-            if await repository.get_active_ticket(ticket_id) is None:
-                raise ResourceNotFoundError("工单不存在")
             raise BusinessConflictError("工单已被他人领取或当前状态不可领取")
 
         session.add(
             TicketStatusHistory(
                 ticket_id=ticket_id,
-                actor_id=actor.id,
+                actor_id=actor_id,
                 from_status=TicketStatus.PENDING_ACCEPTANCE.value,
                 to_status=next_status,
                 reason=None,
@@ -237,19 +266,41 @@ async def claim_ticket(
         )
         append_audit_log(
             session,
-            actor_id=actor.id,
+            actor_id=actor_id,
             ticket_id=ticket_id,
             action=AuditAction.TICKET_CLAIMED,
             entity_type="ticket",
             entity_id=ticket_id,
             before_data={"status": TicketStatus.PENDING_ACCEPTANCE.value, "assignee_id": None},
-            after_data={"status": next_status, "assignee_id": actor.id},
+            after_data={"status": next_status, "assignee_id": actor_id},
             request_id=request_id,
         )
+        if submitter_id != actor_id and submitter_active:
+            notify_subject, notify_body = render_ticket_event_email(
+                event_kind="claimed",
+                ticket_id=ticket_id,
+                ticket_title=ticket_title,
+                actor_username=actor_username,
+            )
+            append_notification(
+                session,
+                recipient_id=submitter_id,
+                ticket_id=ticket_id,
+                notification_type=NotificationType.TICKET_CLAIMED,
+                title=notify_subject,
+                content=notify_body,
+            )
+            notify_email = submitter_email
         await session.commit()
     except Exception:
         await session.rollback()
         raise
+    if notify_email:
+        await _dispatch_email_best_effort(
+            to_emails=[notify_email],
+            subject=notify_subject,
+            body_text=notify_body,
+        )
     return await _reload_or_fail(session, repository, ticket_id)
 
 
@@ -339,7 +390,7 @@ async def transfer_ticket(
     except Exception:
         await session.rollback()
         raise
-    _dispatch_email_best_effort(
+    await _dispatch_email_best_effort(
         to_emails=[target_tech.email],
         subject=subject,
         body_text=body_text,
@@ -445,8 +496,9 @@ async def resolve_ticket(
             check_assignee=True,
             values={
                 "status": next_status,
+                "first_response_at": func.coalesce(Ticket.first_response_at, now),
                 "resolved_at": now,
-                "first_resolved_at": first_resolved_at,
+                "first_resolved_at": func.coalesce(Ticket.first_resolved_at, first_resolved_at),
                 "updated_at": now,
             },
         )
@@ -458,10 +510,27 @@ async def resolve_ticket(
             update(TicketSla)
             .where(
                 TicketSla.ticket_id == ticket_id,
+                TicketSla.first_response_at.is_(None),
+            )
+            .values(first_response_at=now)
+            .execution_options(synchronize_session=False),
+        )
+        await session.execute(
+            update(TicketSla)
+            .where(
+                TicketSla.ticket_id == ticket_id,
                 TicketSla.first_resolved_at.is_(None),
             )
             .values(first_resolved_at=first_resolved_at)
             .execution_options(synchronize_session=False),
+        )
+        session.add(
+            Comment(
+                ticket_id=ticket_id,
+                author_id=actor.id,
+                visibility=CommentVisibility.PUBLIC.value,
+                content=f"【解决说明】{summary}",
+            ),
         )
         session.add(
             TicketStatusHistory(
@@ -496,7 +565,7 @@ async def resolve_ticket(
     except Exception:
         await session.rollback()
         raise
-    _dispatch_email_best_effort(
+    await _dispatch_email_best_effort(
         to_emails=[submitter_email],
         subject=subject,
         body_text=body_text,
@@ -512,7 +581,7 @@ async def close_ticket(
     reason: str | None = None,
     request_id: str | None = None,
 ) -> Ticket:
-    """提交员工确认处理结果并关闭待确认工单。"""
+    """提交员工确认处理结果并关闭待确认工单，同时通知当前处理人。"""
     repository = TicketRepository(session)
     ticket = await get_visible_ticket(session, actor, ticket_id)
     role_codes = get_user_role_codes(actor)
@@ -525,6 +594,26 @@ async def close_ticket(
         assignee_id=ticket.assignee_id,
     )
     now = _utc_now_naive()
+    notify_assignee_id = (
+        ticket.assignee_id
+        if ticket.assignee_id is not None
+        and ticket.assignee_id != actor.id
+        and ticket.assignee is not None
+        and ticket.assignee.is_active
+        else None
+    )
+    notify_assignee_email = (
+        ticket.assignee.email
+        if notify_assignee_id is not None and ticket.assignee is not None
+        else None
+    )
+    subject, body_text = render_ticket_event_email(
+        event_kind="closed",
+        ticket_id=ticket_id,
+        ticket_title=ticket.title,
+        actor_username=actor.username,
+        detail=reason,
+    )
     try:
         updated = await repository.conditional_update_ticket(
             ticket_id,
@@ -558,10 +647,25 @@ async def close_ticket(
             reason=reason,
             request_id=request_id,
         )
+        if notify_assignee_id is not None:
+            append_notification(
+                session,
+                recipient_id=notify_assignee_id,
+                ticket_id=ticket_id,
+                notification_type=NotificationType.TICKET_CLOSED,
+                title=subject,
+                content=body_text,
+            )
         await session.commit()
     except Exception:
         await session.rollback()
         raise
+    if notify_assignee_email:
+        await _dispatch_email_best_effort(
+            to_emails=[notify_assignee_email],
+            subject=subject,
+            body_text=body_text,
+        )
     return await _reload_or_fail(session, repository, ticket_id)
 
 
@@ -573,7 +677,7 @@ async def reopen_ticket(
     reason: str,
     request_id: str | None = None,
 ) -> Ticket:
-    """提交员工填写原因后重新打开待确认工单，退回处理中并保留原处理人与历史。"""
+    """提交员工填写原因后重新打开待确认工单，退回处理中；原处理人已停用时兜底通知管理员。"""
     repository = TicketRepository(session)
     ticket = await get_visible_ticket(session, actor, ticket_id)
     role_codes = get_user_role_codes(actor)
@@ -587,7 +691,12 @@ async def reopen_ticket(
     )
     now = _utc_now_naive()
     assignee_id = ticket.assignee_id
-    assignee_email = ticket.assignee.email if ticket.assignee is not None else None
+    notify_recipients: list[User] = []
+    if ticket.assignee is not None and ticket.assignee.is_active:
+        notify_recipients = [ticket.assignee]
+    else:
+        notify_recipients = await _load_active_admins(session)
+
     subject, body_text = render_ticket_event_email(
         event_kind="reopened",
         ticket_id=ticket_id,
@@ -628,10 +737,10 @@ async def reopen_ticket(
             reason=reason,
             request_id=request_id,
         )
-        if assignee_id is not None:
+        for recipient in notify_recipients:
             append_notification(
                 session,
-                recipient_id=assignee_id,
+                recipient_id=recipient.id,
                 ticket_id=ticket_id,
                 notification_type=NotificationType.TICKET_REOPENED,
                 title=subject,
@@ -641,9 +750,10 @@ async def reopen_ticket(
     except Exception:
         await session.rollback()
         raise
-    if assignee_email is not None:
-        _dispatch_email_best_effort(
-            to_emails=[assignee_email],
+    recipient_emails = [r.email for r in notify_recipients if r.email]
+    if recipient_emails:
+        await _dispatch_email_best_effort(
+            to_emails=recipient_emails,
             subject=subject,
             body_text=body_text,
         )

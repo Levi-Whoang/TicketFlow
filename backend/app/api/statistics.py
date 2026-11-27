@@ -24,7 +24,7 @@ from app.repositories.statistics import TechnicianStatsFilters, TicketStatsFilte
 from app.services.statistics import get_technician_statistics, get_ticket_statistics
 
 router = APIRouter(
-    prefix="/api/v1/statistics",
+    prefix="/statistics",
     tags=["统计分析"],
     responses={
         401: {"model": ErrorResponse, "description": "未登录或令牌失效"},
@@ -99,6 +99,7 @@ async def get_technician_statistics_endpoint(
         created_from=query.created_from,
         created_to=query.created_to,
         ticket_type=query.ticket_type.value if query.ticket_type is not None else None,
+        priority=query.priority.value if query.priority is not None else None,
         include_inactive=query.include_inactive,
     )
     items, cache_hit = await get_technician_statistics(

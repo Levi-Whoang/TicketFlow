@@ -5,7 +5,10 @@ import AsyncStateBox from "@/components/AsyncStateBox.vue";
 import { extractErrorMessage, extractRequestId } from "@/api/client";
 import { usersApi } from "@/api/endpoints";
 import type { RoleCode, UserInfo } from "@/api/types";
+import { useAuthStore } from "@/stores/auth";
 import { formatLocalTime, ROLE_LABELS } from "@/utils/format";
+
+const auth = useAuthStore();
 
 const loading = ref(false);
 const error = ref<string | null>(null);
@@ -217,6 +220,7 @@ onMounted(() => {
               <el-button
                 link
                 :type="row.is_active ? 'danger' : 'success'"
+                :disabled="row.is_active && auth.user?.id === row.id"
                 @click="toggleStatus(row)"
               >
                 {{ row.is_active ? "停用" : "启用" }}
@@ -266,7 +270,9 @@ onMounted(() => {
       <el-checkbox-group v-model="selectedRoles">
         <el-checkbox value="employee" disabled>员工（基础角色不可撤销）</el-checkbox>
         <el-checkbox value="technician">技术人员</el-checkbox>
-        <el-checkbox value="admin">管理员</el-checkbox>
+        <el-checkbox value="admin" :disabled="roleTarget?.id === auth.user?.id">
+          管理员{{ roleTarget?.id === auth.user?.id ? "（不可撤销自身管理员角色）" : "" }}
+        </el-checkbox>
       </el-checkbox-group>
       <template #footer>
         <el-button @click="roleVisible = false">取消</el-button>

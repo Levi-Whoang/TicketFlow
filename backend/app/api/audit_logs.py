@@ -21,7 +21,7 @@ from app.repositories.audit_logs import AuditLogFilters
 from app.services.audit_logs import list_audit_logs
 
 router = APIRouter(
-    prefix="/api/v1/audit-logs",
+    prefix="/audit-logs",
     tags=["审计日志"],
     responses={
         401: {"model": ErrorResponse, "description": "未登录或令牌失效"},

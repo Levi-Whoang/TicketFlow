@@ -51,32 +51,9 @@ backend/app/
 └── tasks/                         # 独立同步 Celery：celery_app、ping、notifications、sla、maintenance（由 AST 测试强制隔离 FastAPI/AsyncSession）
 ```
 
-> 边界守卫：`backend/tests/test_architecture_boundaries.py` 通过 AST 扫描确保 `app/tasks/*`、`app/services/sla_scan.py` 与 `app/infrastructure/idempotency_cleanup.py` 绝不导入 `fastapi`、`starlette`、`sqlalchemy.ext.asyncio`、`app.api`、`app.main` 或 `app.infrastructure.database`。`G-18` P2 Outbox 明确延后，Redis 中断时外部邮件可能延迟或丢失。
+> 边界守卫：`backend/tests/test_architecture_boundaries.py` 通过 AST 扫描确保 `app/tasks/*`、`app/services/sla_scan.py` 与 `app/infrastructure/idempotency_cleanup.py` 绝不导入 `fastapi`、`starlette`、`sqlalchemy.ext.asyncio`、`app.api`、`app.main` 或 `app.infrastructure.database`，并同时约束 `app/services/*` 不反向依赖 `app.api`、`app/domain/*` 不反向依赖 `fastapi`/`starlette`。`G-18` P2 Outbox 明确延后，Redis 中断时外部邮件可能延迟或丢失。
 
-已具备应用工厂、健康检查、统一错误响应、请求 ID 和脱敏访问日志，但还没有用户、工单、数据库、Celery 或前端业务。
-
-### 2.2 规划模块
-
-```text
-backend/app/
-├── api/
-│   ├── deps/                  # 当前用户、Session、权限等依赖
-│   └── routers/               # 按业务拆分 HTTP 路由
-├── schemas/                   # Pydantic 请求和响应模型
-├── services/                  # 业务用例与事务编排
-├── repositories/              # 数据访问
-├── models/                    # SQLAlchemy ORM
-├── domain/                    # 纯业务规则、枚举和状态机
-├── infrastructure/
-│   ├── database.py            # 异步 Engine 与 AsyncSession
-│   ├── sync_database.py       # Celery 独立同步 Engine 与 Session
-│   ├── redis.py               # Redis 客户端
-│   └── mail.py                # SMTP 适配器
-├── tasks/                     # Celery 任务
-└── core/                      # 配置、安全、错误、日志
-```
-
-模块名称表达职责边界，具体文件可以在实现时细化，但不得把相同职责重新塞回路由或任务函数。
+所有后端模块（应用工厂、认证与 RBAC、工单与状态机、幂等与并发控制、SLA 与通知、Celery 同步任务、统计缓存与限流）均已在 `v1.0.0` 全量落地；后续演进须继续严守以上目录与分层依赖边界，不得把业务逻辑重新塞回路由或任务函数。
 
 ## 3. 总体运行架构
 

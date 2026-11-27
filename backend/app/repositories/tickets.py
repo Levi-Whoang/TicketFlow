@@ -6,7 +6,6 @@ from typing import Any, Literal
 
 from sqlalchemy import (
     ColumnElement,
-    Select,
     UnaryExpression,
     and_,
     case,
@@ -14,6 +13,9 @@ from sqlalchemy import (
     or_,
     select,
     update,
+)
+from sqlalchemy import (
+    inspect as sa_inspect,
 )
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
@@ -24,7 +26,7 @@ from app.domain.tickets import (
     TicketPriority,
     TicketStatus,
 )
-from app.models import Comment, Ticket, TicketStatusHistory
+from app.models import Comment, Ticket, TicketSla, TicketStatusHistory
 
 
 def _to_naive_utc(value: datetime | None) -> datetime | None:
@@ -64,6 +66,15 @@ class TicketRepository:
     def __init__(self, session: AsyncSession) -> None:
         self._session = session
 
+    def expire_ticket_state(self, ticket_id: int) -> None:
+        """仅失效当前会话中目标工单与 SLA 快照缓存，避免触发懒加载或误清 User 实例。"""
+        for obj in list(self._session.identity_map.values()):
+            if isinstance(obj, Ticket):
+                if sa_inspect(obj).identity == (ticket_id,):
+                    self._session.expire(obj)
+            elif isinstance(obj, TicketSla) and obj.__dict__.get("ticket_id") == ticket_id:
+                self._session.expire(obj)
+
     async def get_active_ticket(self, ticket_id: int) -> Ticket | None:
         """按 ID 读取未软删除工单并预载提交人、处理人与 SLA 快照。"""
         result = await self._session.execute(
@@ -74,6 +85,21 @@ class TicketRepository:
                 selectinload(Ticket.sla),
             )
             .where(Ticket.id == ticket_id, Ticket.deleted_at.is_(None)),
+        )
+        return result.scalar_one_or_none()
+
+    async def get_active_ticket_for_update(self, ticket_id: int) -> Ticket | None:
+        """加排他行锁读取未软删除工单，防止评论/写操作并发越权与状态漂移。"""
+        self.expire_ticket_state(ticket_id)
+        result = await self._session.execute(
+            select(Ticket)
+            .options(
+                selectinload(Ticket.submitted_by),
+                selectinload(Ticket.assignee),
+                selectinload(Ticket.sla),
+            )
+            .where(Ticket.id == ticket_id, Ticket.deleted_at.is_(None))
+            .with_for_update(),
         )
         return result.scalar_one_or_none()
 
@@ -100,16 +126,17 @@ class TicketRepository:
             )
         return and_(base, Ticket.submitted_by_id == user_id)
 
-    def _apply_filters(
+    def _build_filter_conditions(
         self,
-        stmt: Select[Ticket],
         filters: TicketListFilters,
         *,
         user_id: int,
         role_codes: set[str],
-    ) -> Select[Ticket]:
+        extra_conditions: tuple[ColumnElement[bool], ...] = (),
+    ) -> list[ColumnElement[bool]]:
         conditions: list[ColumnElement[bool]] = [
             self._visibility_condition(user_id=user_id, role_codes=role_codes),
+            *extra_conditions,
         ]
         if filters.status is not None:
             conditions.append(Ticket.status == filters.status)
@@ -143,26 +170,12 @@ class TicketRepository:
                 ),
             )
 
-        return stmt.where(*conditions)
+        return conditions
 
-    async def list_visible_tickets(
-        self,
+    @staticmethod
+    def _build_order_clauses(
         filters: TicketListFilters,
-        *,
-        user_id: int,
-        role_codes: set[str],
-    ) -> tuple[list[Ticket], int]:
-        """按角色可见范围查询分页工单，并强制追加 ID 第二排序键。"""
-        filtered = self._apply_filters(
-            select(Ticket),
-            filters,
-            user_id=user_id,
-            role_codes=role_codes,
-        )
-        total = await self._session.scalar(
-            select(func.count()).select_from(filtered.subquery()),
-        )
-
+    ) -> tuple[UnaryExpression[Any], UnaryExpression[int]]:
         priority_rank = case(
             (
                 Ticket.priority == TicketPriority.URGENT.value,
@@ -178,24 +191,40 @@ class TicketRepository:
             ),
             else_=PRIORITY_ORDER_RANK[TicketPriority.LOW.value],
         )
-        order_clauses: tuple[UnaryExpression[Any], UnaryExpression[int]]
         if filters.sort_order == "asc":
             if filters.sort_by == "priority":
-                order_clauses = (priority_rank.asc(), Ticket.id.asc())
-            elif filters.sort_by == "created_at":
-                order_clauses = (Ticket.created_at.asc(), Ticket.id.asc())
-            else:
-                order_clauses = (Ticket.updated_at.asc(), Ticket.id.asc())
-        else:
-            if filters.sort_by == "priority":
-                order_clauses = (priority_rank.desc(), Ticket.id.desc())
-            elif filters.sort_by == "created_at":
-                order_clauses = (Ticket.created_at.desc(), Ticket.id.desc())
-            else:
-                order_clauses = (Ticket.updated_at.desc(), Ticket.id.desc())
+                return (priority_rank.asc(), Ticket.id.asc())
+            if filters.sort_by == "created_at":
+                return (Ticket.created_at.asc(), Ticket.id.asc())
+            return (Ticket.updated_at.asc(), Ticket.id.asc())
+        if filters.sort_by == "priority":
+            return (priority_rank.desc(), Ticket.id.desc())
+        if filters.sort_by == "created_at":
+            return (Ticket.created_at.desc(), Ticket.id.desc())
+        return (Ticket.updated_at.desc(), Ticket.id.desc())
+
+    async def list_visible_tickets(
+        self,
+        filters: TicketListFilters,
+        *,
+        user_id: int,
+        role_codes: set[str],
+    ) -> tuple[list[Ticket], int]:
+        """按角色可见范围查询分页工单，直接 COUNT(id) 避免全列子查询并强制 ID 第二排序键。"""
+        conditions = self._build_filter_conditions(
+            filters,
+            user_id=user_id,
+            role_codes=role_codes,
+        )
+        total = await self._session.scalar(
+            select(func.count(Ticket.id)).where(*conditions),
+        )
+        order_clauses = self._build_order_clauses(filters)
 
         scalars = await self._session.scalars(
-            filtered.options(
+            select(Ticket)
+            .where(*conditions)
+            .options(
                 selectinload(Ticket.submitted_by),
                 selectinload(Ticket.assignee),
             )
@@ -258,48 +287,21 @@ class TicketRepository:
             sort_by=filters.sort_by,
             sort_order=filters.sort_order,
         )
-        filtered = self._apply_filters(
-            select(Ticket).where(Ticket.assignee_id.is_(None)),
+        conditions = self._build_filter_conditions(
             pool_filters,
             user_id=0,
             role_codes={"admin"},
+            extra_conditions=(Ticket.assignee_id.is_(None),),
         )
         total = await self._session.scalar(
-            select(func.count()).select_from(filtered.subquery()),
+            select(func.count(Ticket.id)).where(*conditions),
         )
-        priority_rank = case(
-            (
-                Ticket.priority == TicketPriority.URGENT.value,
-                PRIORITY_ORDER_RANK[TicketPriority.URGENT.value],
-            ),
-            (
-                Ticket.priority == TicketPriority.HIGH.value,
-                PRIORITY_ORDER_RANK[TicketPriority.HIGH.value],
-            ),
-            (
-                Ticket.priority == TicketPriority.MEDIUM.value,
-                PRIORITY_ORDER_RANK[TicketPriority.MEDIUM.value],
-            ),
-            else_=PRIORITY_ORDER_RANK[TicketPriority.LOW.value],
-        )
-        order_clauses: tuple[UnaryExpression[Any], UnaryExpression[int]]
-        if filters.sort_order == "asc":
-            if filters.sort_by == "priority":
-                order_clauses = (priority_rank.asc(), Ticket.id.asc())
-            elif filters.sort_by == "created_at":
-                order_clauses = (Ticket.created_at.asc(), Ticket.id.asc())
-            else:
-                order_clauses = (Ticket.updated_at.asc(), Ticket.id.asc())
-        else:
-            if filters.sort_by == "priority":
-                order_clauses = (priority_rank.desc(), Ticket.id.desc())
-            elif filters.sort_by == "created_at":
-                order_clauses = (Ticket.created_at.desc(), Ticket.id.desc())
-            else:
-                order_clauses = (Ticket.updated_at.desc(), Ticket.id.desc())
+        order_clauses = self._build_order_clauses(filters)
 
         scalars = await self._session.scalars(
-            filtered.options(
+            select(Ticket)
+            .where(*conditions)
+            .options(
                 selectinload(Ticket.submitted_by),
                 selectinload(Ticket.assignee),
             )
@@ -313,17 +315,21 @@ class TicketRepository:
         self,
         ticket_id: int,
         *,
-        expected_status: str,
-        expected_assignee_id: int | None,
-        check_assignee: bool,
+        expected_status: str | None = None,
+        expected_statuses: tuple[str, ...] | None = None,
+        expected_assignee_id: int | None = None,
+        check_assignee: bool = False,
         values: dict[str, Any],
     ) -> bool:
-        """执行 MySQL 原子条件更新；仅当状态及预期处理人完全匹配时才更新 1 行。"""
+        """执行 MySQL 原子条件更新；仅当未软删除且状态及预期处理人完全匹配时才更新 1 行。"""
         conditions: list[ColumnElement[bool]] = [
             Ticket.id == ticket_id,
             Ticket.deleted_at.is_(None),
-            Ticket.status == expected_status,
         ]
+        if expected_status is not None:
+            conditions.append(Ticket.status == expected_status)
+        if expected_statuses is not None:
+            conditions.append(Ticket.status.in_(expected_statuses))
         if check_assignee:
             if expected_assignee_id is None:
                 conditions.append(Ticket.assignee_id.is_(None))

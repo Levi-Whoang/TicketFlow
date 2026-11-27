@@ -43,12 +43,21 @@ export const ROLE_LABELS: Record<RoleCode, string> = {
 
 export const NOTIFICATION_LABELS: Record<NotificationType, string> = {
   ticket_assigned: "工单分配",
+  ticket_claimed: "工单领取",
   ticket_transferred: "工单转派",
+  ticket_commented: "公开回复",
   ticket_resolved: "工单待确认",
+  ticket_closed: "工单已关闭",
   ticket_reopened: "工单重开",
-  sla_warning: "SLA 预警",
-  sla_breached: "SLA 超时",
+  sla_response_warning: "响应 SLA 预警",
+  sla_response_breached: "响应 SLA 超时",
+  sla_resolution_warning: "解决 SLA 预警",
+  sla_resolution_breached: "解决 SLA 超时",
 };
+
+export function getNotificationLabel(type: string): string {
+  return NOTIFICATION_LABELS[type as NotificationType] ?? type;
+}
 
 export const AUDIT_ACTION_OPTIONS: Array<{ value: string; label: string }> = [
   { value: "ticket.created", label: "创建工单" },
@@ -66,6 +75,12 @@ export const AUDIT_ACTION_OPTIONS: Array<{ value: string; label: string }> = [
   { value: "ticket.soft_deleted", label: "软删除" },
   { value: "ticket.comment_added", label: "公开回复" },
   { value: "ticket.internal_note_added", label: "内部备注" },
+  { value: "user.created", label: "创建账号" },
+  { value: "user.status_changed", label: "启停账号" },
+  { value: "user.roles_updated", label: "变更角色" },
+  { value: "user.password_reset", label: "重置密码" },
+  { value: "sla_rule.created", label: "新增 SLA 规则" },
+  { value: "sla_rule.updated", label: "修改 SLA 规则" },
 ];
 
 export function formatLocalTime(iso: string | null | undefined): string {

@@ -4,6 +4,7 @@ import asyncio
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
+from sqlalchemy import update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import Settings
@@ -14,6 +15,7 @@ from app.core.security.tokens import (
     PASSWORD_CHANGE_SCOPE,
     create_access_token,
 )
+from app.models import User
 from app.repositories.users import UserRepository
 
 _DUMMY_PASSWORD_HASH = hash_password("dummy-password-for-timing-balance")
@@ -36,20 +38,39 @@ async def login_user(
     identifier: str,
     password: str,
 ) -> LoginResult:
-    """校验用户名或邮箱与密码，成功后更新登录时间并签发短期 JWT。"""
+    """校验用户名或邮箱与密码，成功后原子核验激活态与版本号并签发短期 JWT。"""
     user = await UserRepository(session).get_by_identifier(identifier)
     password_hash = user.password_hash if user is not None else _DUMMY_PASSWORD_HASH
+    expected_version = user.token_version if user is not None else -1
+    expected_must_change = user.must_change_password if user is not None else False
+    user_id = user.id if user is not None else -1
+
     password_valid = await asyncio.to_thread(verify_password, password, password_hash)
     if user is None or not password_valid or not user.is_active:
         raise AuthenticationError()
 
-    user.last_login_at = datetime.now(UTC).replace(tzinfo=None)
+    login_time = datetime.now(UTC).replace(tzinfo=None, microsecond=0)
+    result = await session.execute(
+        update(User)
+        .where(
+            User.id == user_id,
+            User.is_active.is_(True),
+            User.token_version == expected_version,
+            User.password_hash == password_hash,
+        )
+        .values(last_login_at=login_time)
+        .execution_options(synchronize_session=False),
+    )
+    if int(getattr(result, "rowcount", 0) or 0) != 1:
+        await session.rollback()
+        raise AuthenticationError()
     await session.commit()
+    session.expire(user)
 
-    scope = PASSWORD_CHANGE_SCOPE if user.must_change_password else API_SCOPE
+    scope = PASSWORD_CHANGE_SCOPE if expected_must_change else API_SCOPE
     access_token = create_access_token(
-        user.id,
-        user.token_version,
+        user_id,
+        expected_version,
         settings,
         scope=scope,
     )
@@ -57,5 +78,5 @@ async def login_user(
         access_token=access_token,
         token_type="bearer",
         expires_in=settings.access_token_expire_minutes * 60,
-        must_change_password=user.must_change_password,
+        must_change_password=expected_must_change,
     )

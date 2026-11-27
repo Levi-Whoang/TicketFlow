@@ -21,6 +21,7 @@ const filters = reactive<{
   ticket_type: TicketType | "";
   priority: TicketPriority | "";
   keyword: string;
+  createdRange: [Date, Date] | null;
   sort_by: "updated_at" | "created_at" | "priority";
   sort_order: "desc" | "asc";
   page: number;
@@ -30,6 +31,7 @@ const filters = reactive<{
   ticket_type: "",
   priority: "",
   keyword: "",
+  createdRange: null,
   sort_by: "updated_at",
   sort_order: "desc",
   page: 1,
@@ -43,6 +45,12 @@ function syncFromRouteQuery(): void {
     typeof q.ticket_type === "string" ? (q.ticket_type as TicketType | "") : "";
   filters.priority = typeof q.priority === "string" ? (q.priority as TicketPriority | "") : "";
   filters.keyword = typeof q.keyword === "string" ? q.keyword : "";
+  const fromDate = typeof q.created_from === "string" ? new Date(q.created_from) : null;
+  const toDate = typeof q.created_to === "string" ? new Date(q.created_to) : null;
+  filters.createdRange =
+    fromDate && toDate && !Number.isNaN(fromDate.getTime()) && !Number.isNaN(toDate.getTime())
+      ? [fromDate, toDate]
+      : null;
   filters.sort_by =
     q.sort_by === "created_at" || q.sort_by === "priority" ? q.sort_by : "updated_at";
   filters.sort_order = q.sort_order === "asc" ? "asc" : "desc";
@@ -61,6 +69,10 @@ function pushQueryToRoute(): void {
   if (filters.ticket_type) query.ticket_type = filters.ticket_type;
   if (filters.priority) query.priority = filters.priority;
   if (filters.keyword.trim()) query.keyword = filters.keyword.trim();
+  if (filters.createdRange?.[0] && filters.createdRange?.[1]) {
+    query.created_from = filters.createdRange[0].toISOString();
+    query.created_to = filters.createdRange[1].toISOString();
+  }
   void router.replace({ query });
 }
 
@@ -74,6 +86,8 @@ async function loadTickets(): Promise<void> {
       ticket_type: filters.ticket_type,
       priority: filters.priority,
       keyword: filters.keyword.trim() || undefined,
+      created_from: filters.createdRange?.[0]?.toISOString(),
+      created_to: filters.createdRange?.[1]?.toISOString(),
       sort_by: filters.sort_by,
       sort_order: filters.sort_order,
       page: filters.page,
@@ -99,6 +113,7 @@ function handleReset(): void {
   filters.ticket_type = "";
   filters.priority = "";
   filters.keyword = "";
+  filters.createdRange = null;
   filters.sort_by = "updated_at";
   filters.sort_order = "desc";
   filters.page = 1;
@@ -188,6 +203,17 @@ onMounted(() => {
             <el-option label="按创建时间" value="created_at" />
             <el-option label="按优先级" value="priority" />
           </el-select>
+        </el-form-item>
+
+        <el-form-item label="创建时间">
+          <el-date-picker
+            v-model="filters.createdRange"
+            type="datetimerange"
+            range-separator="至"
+            start-placeholder="开始时间"
+            end-placeholder="结束时间"
+            style="width: 340px"
+          />
         </el-form-item>
 
         <el-form-item label="关键词">

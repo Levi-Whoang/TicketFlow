@@ -1,9 +1,9 @@
 <script setup lang="ts">
-import { reactive, ref } from "vue";
+import { reactive, ref, watch } from "vue";
 import { useRouter } from "vue-router";
 import type { FormInstance, FormRules } from "element-plus";
 import { ElMessage } from "element-plus";
-import { createIdempotencyKey, extractErrorMessage } from "@/api/client";
+import { ApiClientError, createIdempotencyKey, extractErrorMessage } from "@/api/client";
 import { ticketsApi } from "@/api/endpoints";
 import type { TicketPriority, TicketType } from "@/api/types";
 
@@ -12,6 +12,7 @@ const formRef = ref<FormInstance>();
 const submitting = ref(false);
 const errorMessage = ref<string | null>(null);
 const idempotencyKey = ref<string>(createIdempotencyKey("ticket"));
+const lastSubmittedFingerprint = ref<string | null>(null);
 
 const form = reactive<{
   title: string;
@@ -24,6 +25,28 @@ const form = reactive<{
   priority: "medium",
   description: "",
 });
+
+function currentPayloadFingerprint(): string {
+  return JSON.stringify({
+    title: form.title.trim(),
+    description: form.description.trim(),
+    ticket_type: form.ticket_type,
+    priority: form.priority,
+  });
+}
+
+watch(
+  () => [form.title, form.description, form.ticket_type, form.priority],
+  () => {
+    if (
+      lastSubmittedFingerprint.value !== null &&
+      currentPayloadFingerprint() !== lastSubmittedFingerprint.value
+    ) {
+      idempotencyKey.value = createIdempotencyKey("ticket");
+      lastSubmittedFingerprint.value = null;
+    }
+  },
+);
 
 const rules: FormRules = {
   title: [
@@ -43,6 +66,12 @@ async function handleSubmit(): Promise<void> {
   const valid = await formRef.value.validate().catch(() => false);
   if (!valid) return;
 
+  const fingerprint = currentPayloadFingerprint();
+  if (lastSubmittedFingerprint.value !== null && lastSubmittedFingerprint.value !== fingerprint) {
+    idempotencyKey.value = createIdempotencyKey("ticket");
+  }
+  lastSubmittedFingerprint.value = fingerprint;
+
   submitting.value = true;
   errorMessage.value = null;
   try {
@@ -59,7 +88,18 @@ async function handleSubmit(): Promise<void> {
     await router.push(`/tickets/${created.id}`);
   } catch (err) {
     errorMessage.value = extractErrorMessage(err);
-    idempotencyKey.value = createIdempotencyKey("ticket");
+    // 仅在明确的客户端参数/业务冲突错误（非网络/超时/5xx/429）时轮换幂等键；
+    // 网络超时或 5xx 重试必须保留原幂等键，避免重复建单。
+    if (
+      err instanceof ApiClientError &&
+      err.status >= 400 &&
+      err.status < 500 &&
+      err.status !== 408 &&
+      err.status !== 429
+    ) {
+      idempotencyKey.value = createIdempotencyKey("ticket");
+      lastSubmittedFingerprint.value = null;
+    }
   } finally {
     submitting.value = false;
   }

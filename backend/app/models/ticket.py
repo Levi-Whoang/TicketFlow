@@ -33,17 +33,30 @@ class Ticket(BaseModel):
             "updated_at",
         ),
         Index(
+            "ix_tickets_deleted_updated_id",
+            "deleted_at",
+            "updated_at",
+            "id",
+        ),
+        Index(
             "ix_tickets_deleted_status_updated",
             "deleted_at",
             "status",
             "updated_at",
         ),
         Index(
-            "ix_tickets_deleted_created_type_status",
+            "ix_tickets_deleted_type_status_created",
             "deleted_at",
-            "created_at",
             "ticket_type",
             "status",
+            "created_at",
+        ),
+        Index(
+            "ix_tickets_assignee_deleted_updated_id",
+            "assignee_id",
+            "deleted_at",
+            "updated_at",
+            "id",
         ),
         Index(
             "ix_tickets_assignee_status_updated",

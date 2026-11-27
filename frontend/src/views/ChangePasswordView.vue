@@ -74,6 +74,11 @@ async function handleSubmit(): Promise<void> {
     submitting.value = false;
   }
 }
+function handleLogout(): void {
+  auth.clearSession();
+  ElMessage.info("已退出登录，请使用其他账号登录");
+  void router.replace("/login");
+}
 </script>
 
 <template>
@@ -88,6 +93,9 @@ async function handleSubmit(): Promise<void> {
             @click="router.push(auth.defaultHomePath)"
           >
             返回工作台
+          </el-button>
+          <el-button v-else size="small" type="danger" plain @click="handleLogout">
+            退出并切换账号
           </el-button>
         </div>
       </template>

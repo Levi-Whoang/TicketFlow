@@ -236,9 +236,14 @@ async def test_transfer_ownership_loss_illegal_transitions_atomic_rollback_and_o
                     raise RuntimeError("simulated audit failure")
 
                 monkeypatch.setattr("app.services.ticket_workflow.append_audit_log", fail_audit)
-                with pytest.raises(RuntimeError, match="simulated audit failure"):
-                    await client.post(f"/api/v1/tickets/{tid}/start", headers=headers["tech2"])
+                failed_start = await client.post(
+                    f"/api/v1/tickets/{tid}/start",
+                    headers=headers["tech2"],
+                )
                 monkeypatch.undo()
+                assert failed_start.status_code == 500
+                assert failed_start.headers.get("x-request-id")
+                assert "simulated audit failure" not in failed_start.text
 
                 after_rollback = await client.get(
                     f"/api/v1/tickets/{tid}",

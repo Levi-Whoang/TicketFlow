@@ -83,25 +83,16 @@ def _ensure_account(
     spec: SeedAccountSpec,
     password: str,
 ) -> bool:
-    """幂等创建或补齐角色关联；返回是否新创建了账号。"""
+    """幂等创建种子账号；已存在时绝不覆盖或静默恢复管理员已调整的角色绑定。"""
     existing = session.scalar(
         select(User).where(
             or_(User.username == spec.username, User.email == spec.email),
         ),
     )
-    required_role_codes = sorted(set(spec.role_codes) | {"employee"})
     if existing is not None:
-        existing_role_ids = set(
-            session.scalars(
-                select(UserRole.role_id).where(UserRole.user_id == existing.id),
-            ).all(),
-        )
-        for code in required_role_codes:
-            role_id = roles_by_code[code].id
-            if role_id not in existing_role_ids:
-                session.add(UserRole(user_id=existing.id, role_id=role_id))
         return False
 
+    required_role_codes = sorted(set(spec.role_codes) | {"employee"})
     user = User(
         username=spec.username,
         email=spec.email,

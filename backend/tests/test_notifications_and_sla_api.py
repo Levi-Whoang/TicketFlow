@@ -239,8 +239,11 @@ async def test_notifications_isolation_workflow_events_and_sla_snapshot_immutabi
                     "ticket_transferred",
                     "ticket_reopened",
                 }
-                assert emp_notifs["unread_count"] == 1
-                assert emp_notifs["items"][0]["notification_type"] == "ticket_resolved"
+                assert emp_notifs["unread_count"] == 2
+                assert {item["notification_type"] for item in emp_notifs["items"]} == {
+                    "ticket_commented",
+                    "ticket_resolved",
+                }
 
                 emp_notif_id = emp_notifs["items"][0]["id"]
                 assert (

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { onMounted, reactive, ref } from "vue";
 import { useRouter } from "vue-router";
+import { ElMessage } from "element-plus";
 import AsyncStateBox from "@/components/AsyncStateBox.vue";
 import { extractErrorMessage, extractRequestId } from "@/api/client";
 import { auditLogsApi } from "@/api/endpoints";
@@ -18,29 +19,46 @@ const filters = reactive<{
   ticket_id: string;
   actor_id: string;
   action: string;
+  createdRange: [Date, Date] | null;
   page: number;
   page_size: number;
 }>({
   ticket_id: "",
   actor_id: "",
   action: "",
+  createdRange: null,
   page: 1,
   page_size: 20,
 });
 
+function parsePositiveInt(raw: string, label: string): number | undefined | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return undefined;
+  if (!/^[1-9]\d*$/.test(trimmed)) {
+    ElMessage.warning(`${label}必须为正整数`);
+    return null;
+  }
+  return Number(trimmed);
+}
+
 async function loadLogs(): Promise<void> {
+  const ticketId = parsePositiveInt(filters.ticket_id, "工单号");
+  if (ticketId === null) return;
+  const actorId = parsePositiveInt(filters.actor_id, "操作人 ID");
+  if (actorId === null) return;
+
   loading.value = true;
   error.value = null;
   requestId.value = null;
   try {
-    const ticketId = filters.ticket_id.trim() ? Number(filters.ticket_id.trim()) : undefined;
-    const actorId = filters.actor_id.trim() ? Number(filters.actor_id.trim()) : undefined;
     const res = await auditLogsApi.list({
       page: filters.page,
       page_size: filters.page_size,
-      ticket_id: Number.isFinite(ticketId) ? ticketId : undefined,
-      actor_id: Number.isFinite(actorId) ? actorId : undefined,
+      ticket_id: ticketId,
+      actor_id: actorId,
       action: filters.action || undefined,
+      created_from: filters.createdRange?.[0]?.toISOString(),
+      created_to: filters.createdRange?.[1]?.toISOString(),
     });
     items.value = res.items;
     total.value = res.pagination.total;
@@ -76,7 +94,7 @@ onMounted(() => {
           <el-input v-model="filters.actor_id" clearable placeholder="数字 ID" style="width: 120px" />
         </el-form-item>
         <el-form-item label="动作类型">
-          <el-select v-model="filters.action" clearable placeholder="全部动作" style="width: 170px">
+          <el-select v-model="filters.action" clearable placeholder="全部动作" style="width: 190px">
             <el-option
               v-for="opt in AUDIT_ACTION_OPTIONS"
               :key="opt.value"
@@ -84,6 +102,16 @@ onMounted(() => {
               :value="opt.value"
             />
           </el-select>
+        </el-form-item>
+        <el-form-item label="时间范围">
+          <el-date-picker
+            v-model="filters.createdRange"
+            type="datetimerange"
+            range-separator="至"
+            start-placeholder="开始时间"
+            end-placeholder="结束时间"
+            style="width: 340px"
+          />
         </el-form-item>
         <el-form-item>
           <el-button type="primary" native-type="submit">查询</el-button>

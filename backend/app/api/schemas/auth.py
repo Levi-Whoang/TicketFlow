@@ -44,6 +44,13 @@ class InitialPasswordChangeRequest(BaseModel):
 
     new_password: SecretStr = Field(min_length=12, max_length=128)
 
+    @field_validator("new_password")
+    @classmethod
+    def validate_new_password(cls, value: SecretStr) -> SecretStr:
+        if not value.get_secret_value().strip():
+            raise ValueError("新密码不能全为空白字符")
+        return value
+
 
 class InitialPasswordChangeResponse(BaseModel):
     """首次改密响应。"""
@@ -57,3 +64,10 @@ class PasswordChangeRequest(BaseModel):
 
     old_password: SecretStr = Field(min_length=1, max_length=128)
     new_password: SecretStr = Field(min_length=12, max_length=128)
+
+    @field_validator("new_password")
+    @classmethod
+    def validate_new_password(cls, value: SecretStr) -> SecretStr:
+        if not value.get_secret_value().strip():
+            raise ValueError("新密码不能全为空白字符")
+        return value

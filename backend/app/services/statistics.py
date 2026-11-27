@@ -11,8 +11,8 @@ from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.deps.auth import get_user_role_codes
 from app.core.errors import AuthorizationError
+from app.domain.users import get_user_role_codes
 from app.infrastructure.redis_client import AsyncRedisClient, RedisKeys
 from app.models import User
 from app.repositories.statistics import (
@@ -27,7 +27,14 @@ logger = logging.getLogger("ticketflow.statistics")
 
 
 def _utc_now_naive() -> datetime:
-    return datetime.now(UTC).replace(tzinfo=None)
+    return datetime.now(UTC).replace(tzinfo=None, microsecond=0)
+
+
+def _canonical_utc_iso(value: datetime | None) -> str | None:
+    if value is None:
+        return None
+    normalized = value.replace(tzinfo=UTC) if value.tzinfo is None else value.astimezone(UTC)
+    return normalized.isoformat()
 
 
 def _canonical_filter_hash(payload: dict[str, Any]) -> str:
@@ -71,12 +78,8 @@ async def get_ticket_statistics(
 
     filter_hash = _canonical_filter_hash(
         {
-            "created_from": filters.created_from.astimezone(UTC).isoformat()
-            if filters.created_from is not None
-            else None,
-            "created_to": filters.created_to.astimezone(UTC).isoformat()
-            if filters.created_to is not None
-            else None,
+            "created_from": _canonical_utc_iso(filters.created_from),
+            "created_to": _canonical_utc_iso(filters.created_to),
             "ticket_type": filters.ticket_type,
             "priority": filters.priority,
         },
@@ -129,13 +132,10 @@ async def get_technician_statistics(
 
     filter_hash = _canonical_filter_hash(
         {
-            "created_from": filters.created_from.astimezone(UTC).isoformat()
-            if filters.created_from is not None
-            else None,
-            "created_to": filters.created_to.astimezone(UTC).isoformat()
-            if filters.created_to is not None
-            else None,
+            "created_from": _canonical_utc_iso(filters.created_from),
+            "created_to": _canonical_utc_iso(filters.created_to),
             "ticket_type": filters.ticket_type,
+            "priority": filters.priority,
             "include_inactive": filters.include_inactive,
         },
     )

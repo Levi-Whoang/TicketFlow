@@ -49,6 +49,45 @@ def test_celery_tasks_and_sync_sla_scanner_do_not_import_asgi_or_async_db() -> N
     assert violations == []
 
 
+def test_domain_and_service_layer_dependency_boundaries() -> None:
+    """一审架构守卫：domain 不依赖框架/API/基础设施，services 不反向依赖 app.api。"""
+    domain_forbidden = (
+        "fastapi",
+        "starlette",
+        "sqlalchemy",
+        "app.api",
+        "app.services",
+        "app.repositories",
+        "app.infrastructure",
+        "app.tasks",
+        "app.core.errors",
+    )
+    service_forbidden = (
+        "fastapi",
+        "starlette",
+        "app.api",
+    )
+
+    violations: list[str] = []
+    for path in sorted((BACKEND_APP_ROOT / "domain").rglob("*.py")):
+        for imported in _iter_imported_modules(path):
+            if any(
+                imported == prefix or imported.startswith(f"{prefix}.")
+                for prefix in domain_forbidden
+            ):
+                violations.append(f"domain/{path.name} imports forbidden module {imported}")
+
+    for path in sorted((BACKEND_APP_ROOT / "services").rglob("*.py")):
+        for imported in _iter_imported_modules(path):
+            if any(
+                imported == prefix or imported.startswith(f"{prefix}.")
+                for prefix in service_forbidden
+            ):
+                violations.append(f"services/{path.name} imports forbidden module {imported}")
+
+    assert violations == []
+
+
 def test_celery_beat_schedule_and_task_retry_configuration() -> None:
     """G-12 & G-16: 校验 Beat 周期调度配置、任务注册与邮件任务重试策略。"""
     schedule = celery_app.conf.beat_schedule

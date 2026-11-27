@@ -31,6 +31,19 @@ class SlaRepository:
     async def get_rule(self, rule_id: int) -> SlaRule | None:
         return await self._session.get(SlaRule, rule_id)
 
+    async def get_rule_by_type_and_priority(
+        self,
+        ticket_type: str,
+        priority: str,
+    ) -> SlaRule | None:
+        result = await self._session.execute(
+            select(SlaRule).where(
+                SlaRule.ticket_type == ticket_type,
+                SlaRule.priority == priority,
+            ),
+        )
+        return result.scalar_one_or_none()
+
     async def get_enabled_rule(
         self,
         ticket_type: str,

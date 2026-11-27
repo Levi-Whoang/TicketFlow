@@ -11,7 +11,11 @@ from app.api.deps.auth import (
     get_initial_password_change_user,
 )
 from app.api.deps.database import get_async_session
-from app.api.deps.redis import enforce_login_rate_limit
+from app.api.deps.redis import (
+    enforce_login_identifier_rate_limit,
+    enforce_login_rate_limit,
+    enforce_password_change_rate_limit,
+)
 from app.api.schemas.auth import (
     InitialPasswordChangeRequest,
     InitialPasswordChangeResponse,
@@ -25,7 +29,7 @@ from app.models import User
 from app.services.auth import login_user
 from app.services.passwords import change_initial_password, change_user_password
 
-router = APIRouter(prefix="/api/v1/auth", tags=["认证"])
+router = APIRouter(prefix="/auth", tags=["认证"])
 
 _AUTH_ERROR_RESPONSES: dict[int | str, dict[str, object]] = {
     401: {
@@ -66,6 +70,7 @@ async def login(
     session: Annotated[AsyncSession, Depends(get_async_session)],
 ) -> LoginResponse:
     """验证账号凭据并签发短期 JWT 访问令牌。"""
+    await enforce_login_identifier_rate_limit(request, identifier=body.identifier)
     result = await login_user(
         session,
         request.app.state.settings,
@@ -104,14 +109,20 @@ async def get_me(
             "model": ErrorResponse,
             "description": "账号不需要首次改密或新密码与初始密码相同",
         },
+        429: {
+            "model": ErrorResponse,
+            "description": "改密请求过于频繁，响应头包含 Retry-After",
+        },
     },
 )
 async def change_password(
     body: InitialPasswordChangeRequest,
+    request: Request,
     user: Annotated[User, Depends(get_initial_password_change_user)],
     session: Annotated[AsyncSession, Depends(get_async_session)],
 ) -> InitialPasswordChangeResponse:
     """更新首次密码并要求用户重新登录。"""
+    await enforce_password_change_rate_limit(request, user_id=user.id)
     await change_initial_password(
         session,
         user,
@@ -131,14 +142,20 @@ async def change_password(
             "model": ErrorResponse,
             "description": "新密码不能与旧密码相同",
         },
+        429: {
+            "model": ErrorResponse,
+            "description": "改密请求过于频繁，响应头包含 Retry-After",
+        },
     },
 )
 async def change_user_password_endpoint(
     body: PasswordChangeRequest,
+    request: Request,
     user: Annotated[User, Depends(get_api_user)],
     session: Annotated[AsyncSession, Depends(get_async_session)],
 ) -> InitialPasswordChangeResponse:
     """验证旧密码后修改密码，并要求重新登录。"""
+    await enforce_password_change_rate_limit(request, user_id=user.id)
     await change_user_password(
         session,
         user,

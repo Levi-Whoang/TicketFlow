@@ -1,12 +1,26 @@
 """Celery 同步数据库设施。"""
 
 from dataclasses import dataclass
+from threading import Lock
 from typing import Self
 
 from sqlalchemy import Engine, create_engine, event
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.infrastructure.mysql_timezone import set_mysql_session_timezone
+
+_SHARED_POOL_LOCK = Lock()
+_SHARED_SYNC_DATABASES: dict[str, "SyncDatabase"] = {}
+
+
+def get_shared_sync_database(url: str) -> "SyncDatabase":
+    """在 Celery Worker 进程内复用同步数据库连接池，避免周期任务每次重建销毁引擎。"""
+    with _SHARED_POOL_LOCK:
+        db = _SHARED_SYNC_DATABASES.get(url)
+        if db is None:
+            db = SyncDatabase.create(url)
+            _SHARED_SYNC_DATABASES[url] = db
+        return db
 
 
 @dataclass(slots=True)

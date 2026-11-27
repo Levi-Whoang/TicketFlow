@@ -48,6 +48,7 @@ class TechnicianStatisticsFilterParams(BaseModel):
     created_from: datetime | None = None
     created_to: datetime | None = None
     ticket_type: TicketType | None = None
+    priority: TicketPriority | None = None
     include_inactive: bool = False
 
     @field_validator("created_from", "created_to")

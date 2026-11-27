@@ -3,6 +3,7 @@ import { defineStore } from "pinia";
 import { authApi } from "@/api/endpoints";
 import { MUST_CHANGE_PASSWORD_KEY, TOKEN_STORAGE_KEY } from "@/api/client";
 import type { RoleCode, UserInfo } from "@/api/types";
+import { useNotificationStore } from "@/stores/notifications";
 
 export const useAuthStore = defineStore("auth", () => {
   const token = ref<string | null>(localStorage.getItem(TOKEN_STORAGE_KEY));
@@ -44,6 +45,7 @@ export const useAuthStore = defineStore("auth", () => {
     initialized.value = true;
     localStorage.removeItem(TOKEN_STORAGE_KEY);
     localStorage.removeItem(MUST_CHANGE_PASSWORD_KEY);
+    useNotificationStore().reset();
   }
 
   async function login(identifier: string, password: string): Promise<void> {

@@ -1,5 +1,6 @@
 """Alembic 迁移环境。"""
 
+import os
 from logging.config import fileConfig
 
 from sqlalchemy import create_engine, event, pool
@@ -12,12 +13,12 @@ from app.infrastructure.mysql_timezone import set_mysql_session_timezone
 config = context.config
 
 if config.config_file_name is not None:
-    fileConfig(config.config_file_name)
+    fileConfig(config.config_file_name, disable_existing_loggers=False)
 
-settings = load_settings()
-database_url = (
-    config.get_main_option("sqlalchemy.url") or settings.sync_database_url.get_secret_value()
-)
+database_url = config.get_main_option("sqlalchemy.url") or os.getenv("SYNC_DATABASE_URL")
+if not database_url:
+    settings = load_settings()
+    database_url = settings.sync_database_url.get_secret_value()
 config.set_main_option("sqlalchemy.url", database_url.replace("%", "%%"))
 target_metadata = models.Base.metadata
 

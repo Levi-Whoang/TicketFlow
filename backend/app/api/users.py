@@ -2,14 +2,16 @@
 
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Query, status
+from fastapi import APIRouter, Depends, Query, Request, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps.auth import get_admin_user
 from app.api.deps.database import get_async_session
+from app.api.deps.redis import get_redis_client
 from app.api.schemas.users import (
     PaginationResponse,
     PasswordResetRequest,
+    PasswordResetResponse,
     UserCreateRequest,
     UserListResponse,
     UserResponse,
@@ -17,7 +19,9 @@ from app.api.schemas.users import (
     UserStatusUpdateRequest,
 )
 from app.core.errors import ErrorResponse
-from app.services.passwords import reset_user_password
+from app.models import User
+from app.services.passwords import reset_user_password_by_id
+from app.services.statistics import invalidate_statistics_cache
 from app.services.users import (
     create_user,
     get_user,
@@ -27,7 +31,7 @@ from app.services.users import (
 )
 
 router = APIRouter(
-    prefix="/api/v1/users",
+    prefix="/users",
     tags=["账号管理"],
     dependencies=[Depends(get_admin_user)],
     responses={
@@ -43,6 +47,11 @@ router = APIRouter(
 )
 
 
+def _request_id(request: Request) -> str | None:
+    value = getattr(request.state, "request_id", None)
+    return value if isinstance(value, str) else None
+
+
 @router.post(
     "",
     response_model=UserResponse,
@@ -51,6 +60,8 @@ router = APIRouter(
 )
 async def create_user_endpoint(
     body: UserCreateRequest,
+    request: Request,
+    actor: Annotated[User, Depends(get_admin_user)],
     session: Annotated[AsyncSession, Depends(get_async_session)],
 ) -> UserResponse:
     """创建账号并返回不含密码字段的资料。"""
@@ -60,7 +71,10 @@ async def create_user_endpoint(
         email=str(body.email),
         initial_password=body.initial_password.get_secret_value(),
         role_code=body.role_code,
+        actor_id=actor.id,
+        request_id=_request_id(request),
     )
+    await invalidate_statistics_cache(get_redis_client(request))
     return UserResponse.from_user(user)
 
 
@@ -100,14 +114,26 @@ async def get_user_endpoint(
     "/{user_id}/status",
     response_model=UserResponse,
     summary="启用或停用账号",
+    responses={
+        409: {"model": ErrorResponse, "description": "不能停用自身或最后一个启用管理员"},
+    },
 )
 async def set_user_status_endpoint(
     user_id: int,
     body: UserStatusUpdateRequest,
+    request: Request,
+    actor: Annotated[User, Depends(get_admin_user)],
     session: Annotated[AsyncSession, Depends(get_async_session)],
 ) -> UserResponse:
     """更新账号启用状态；停用会使所有现有令牌失效。"""
-    user = await set_user_active(session, user_id, is_active=body.is_active)
+    user = await set_user_active(
+        session,
+        user_id,
+        is_active=body.is_active,
+        actor=actor,
+        request_id=_request_id(request),
+    )
+    await invalidate_statistics_cache(get_redis_client(request))
     return UserResponse.from_user(user)
 
 
@@ -115,19 +141,32 @@ async def set_user_status_endpoint(
     "/{user_id}/roles",
     response_model=UserResponse,
     summary="设置账号角色",
+    responses={
+        409: {"model": ErrorResponse, "description": "不能撤销自身或最后一个启用管理员角色"},
+    },
 )
 async def set_user_roles_endpoint(
     user_id: int,
     body: UserRoleUpdateRequest,
+    request: Request,
+    actor: Annotated[User, Depends(get_admin_user)],
     session: Annotated[AsyncSession, Depends(get_async_session)],
 ) -> UserResponse:
     """按请求设置角色，并始终保留员工基础角色。"""
-    user = await set_user_roles(session, user_id, role_codes=list(body.roles))
+    user = await set_user_roles(
+        session,
+        user_id,
+        role_codes=list(body.roles),
+        actor=actor,
+        request_id=_request_id(request),
+    )
+    await invalidate_statistics_cache(get_redis_client(request))
     return UserResponse.from_user(user)
 
 
 @router.post(
     "/{user_id}/password-reset",
+    response_model=PasswordResetResponse,
     status_code=status.HTTP_200_OK,
     summary="管理员重置用户密码",
     responses={404: {"model": ErrorResponse, "description": "账号不存在"}},
@@ -135,13 +174,16 @@ async def set_user_roles_endpoint(
 async def reset_user_password_endpoint(
     user_id: int,
     body: PasswordResetRequest,
+    request: Request,
+    actor: Annotated[User, Depends(get_admin_user)],
     session: Annotated[AsyncSession, Depends(get_async_session)],
-) -> dict[str, bool]:
+) -> PasswordResetResponse:
     """设置临时密码并强制用户首次改密。"""
-    user = await get_user(session, user_id)
-    await reset_user_password(
+    await reset_user_password_by_id(
         session,
-        user,
+        user_id,
         body.temporary_password.get_secret_value(),
+        actor=actor,
+        request_id=_request_id(request),
     )
-    return {"must_change_password": True, "relogin_required": True}
+    return PasswordResetResponse()

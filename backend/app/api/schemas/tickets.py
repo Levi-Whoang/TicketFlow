@@ -24,6 +24,12 @@ from app.domain.tickets import (
 from app.models import Comment, Ticket, TicketStatusHistory, User
 
 
+def _strip_single_line_text(value: str, label: str) -> str:
+    if "\r" in value or "\n" in value:
+        raise ValueError(f"{label}不能包含换行符")
+    return _strip_required_text(value, label)
+
+
 def _strip_required_text(value: str, label: str) -> str:
     normalized = value.strip()
     if not normalized:
@@ -80,7 +86,7 @@ class TicketCreateRequest(BaseModel):
     @field_validator("title")
     @classmethod
     def validate_title(cls, value: str) -> str:
-        return _strip_required_text(value, "工单标题")
+        return _strip_single_line_text(value, "工单标题")
 
     @field_validator("description")
     @classmethod
@@ -111,7 +117,7 @@ class TicketUpdateRequest(BaseModel):
     @field_validator("title")
     @classmethod
     def validate_title(cls, value: str | None) -> str | None:
-        return _strip_required_text(value, "工单标题") if value is not None else None
+        return _strip_single_line_text(value, "工单标题") if value is not None else None
 
     @field_validator("description")
     @classmethod

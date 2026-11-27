@@ -2,7 +2,7 @@
 
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Query, status
+from fastapi import APIRouter, Depends, Query, Request, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps.auth import get_admin_user
@@ -15,10 +15,11 @@ from app.api.schemas.sla import (
 )
 from app.api.schemas.users import PaginationResponse
 from app.core.errors import ErrorResponse
+from app.models import User
 from app.services.sla import create_sla_rule, list_sla_rules, update_sla_rule
 
 router = APIRouter(
-    prefix="/api/v1/sla-rules",
+    prefix="/sla-rules",
     tags=["SLA 规则"],
     dependencies=[Depends(get_admin_user)],
     responses={
@@ -46,6 +47,11 @@ async def list_sla_rules_endpoint(
     )
 
 
+def _request_id(request: Request) -> str | None:
+    value = getattr(request.state, "request_id", None)
+    return value if isinstance(value, str) else None
+
+
 @router.post(
     "",
     response_model=SlaRuleResponse,
@@ -58,6 +64,8 @@ async def list_sla_rules_endpoint(
 )
 async def create_sla_rule_endpoint(
     body: SlaRuleCreateRequest,
+    request: Request,
+    actor: Annotated[User, Depends(get_admin_user)],
     session: Annotated[AsyncSession, Depends(get_async_session)],
 ) -> SlaRuleResponse:
     rule = await create_sla_rule(
@@ -68,6 +76,8 @@ async def create_sla_rule_endpoint(
         resolution_minutes=body.resolution_minutes,
         warning_before_minutes=body.warning_before_minutes,
         is_enabled=body.is_enabled,
+        actor=actor,
+        request_id=_request_id(request),
     )
     return SlaRuleResponse.from_rule(rule)
 
@@ -85,6 +95,8 @@ async def create_sla_rule_endpoint(
 async def update_sla_rule_endpoint(
     rule_id: int,
     body: SlaRuleUpdateRequest,
+    request: Request,
+    actor: Annotated[User, Depends(get_admin_user)],
     session: Annotated[AsyncSession, Depends(get_async_session)],
 ) -> SlaRuleResponse:
     """修改规则模板，仅影响后续新建工单，不回溯修改已有工单快照。"""
@@ -95,5 +107,7 @@ async def update_sla_rule_endpoint(
         resolution_minutes=body.resolution_minutes,
         warning_before_minutes=body.warning_before_minutes,
         is_enabled=body.is_enabled,
+        actor=actor,
+        request_id=_request_id(request),
     )
     return SlaRuleResponse.from_rule(rule)

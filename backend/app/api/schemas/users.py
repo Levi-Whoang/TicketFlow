@@ -1,21 +1,53 @@
 """管理员账号接口的请求与响应模型。"""
 
+import re
 from datetime import UTC, datetime
 from math import ceil
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, EmailStr, Field, SecretStr, field_serializer
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    EmailStr,
+    Field,
+    SecretStr,
+    field_serializer,
+    field_validator,
+)
 
 from app.models import User
+
+_USERNAME_PATTERN = re.compile(r"^[A-Za-z0-9_.-]{3,50}$")
+
+
+def _validate_non_blank_secret(value: SecretStr) -> SecretStr:
+    if not value.get_secret_value().strip():
+        raise ValueError("密码不能全为空白字符")
+    return value
 
 
 class UserCreateRequest(BaseModel):
     """创建员工或技术人员账号的请求。"""
 
-    username: str = Field(min_length=1, max_length=50)
+    username: str = Field(min_length=3, max_length=50)
     email: EmailStr = Field(max_length=254)
     initial_password: SecretStr = Field(min_length=12, max_length=128)
     role_code: Literal["employee", "technician"]
+
+    @field_validator("username")
+    @classmethod
+    def validate_username(cls, value: str) -> str:
+        normalized = value.strip()
+        if not _USERNAME_PATTERN.fullmatch(normalized):
+            raise ValueError(
+                "用户名仅允许 3–50 位字母、数字、点、下划线或连字符，且不能包含 @ 或空白"
+            )
+        return normalized
+
+    @field_validator("initial_password")
+    @classmethod
+    def validate_initial_password(cls, value: SecretStr) -> SecretStr:
+        return _validate_non_blank_secret(value)
 
 
 class UserStatusUpdateRequest(BaseModel):
@@ -34,6 +66,18 @@ class PasswordResetRequest(BaseModel):
     """管理员重置密码的请求。"""
 
     temporary_password: SecretStr = Field(min_length=12, max_length=128)
+
+    @field_validator("temporary_password")
+    @classmethod
+    def validate_temporary_password(cls, value: SecretStr) -> SecretStr:
+        return _validate_non_blank_secret(value)
+
+
+class PasswordResetResponse(BaseModel):
+    """管理员重置密码的响应。"""
+
+    must_change_password: bool = True
+    relogin_required: bool = True
 
 
 class UserResponse(BaseModel):

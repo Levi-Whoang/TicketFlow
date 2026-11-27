@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onMounted, reactive, ref } from "vue";
+import { computed, onMounted, reactive, ref } from "vue";
 import { useRouter } from "vue-router";
 import { ElMessage, ElMessageBox } from "element-plus";
 import AsyncStateBox from "@/components/AsyncStateBox.vue";
@@ -28,6 +28,7 @@ const filters = reactive<{
   ticket_type: TicketType | "";
   priority: TicketPriority | "";
   assignee_id: number | undefined;
+  createdRange: [Date, Date] | null;
   keyword: string;
   page: number;
   page_size: number;
@@ -36,6 +37,7 @@ const filters = reactive<{
   ticket_type: "",
   priority: "",
   assignee_id: undefined,
+  createdRange: null,
   keyword: "",
   page: 1,
   page_size: 15,
@@ -49,6 +51,14 @@ const assignForm = reactive({
   reason: "",
 });
 const busy = ref(false);
+
+const assignableTechnicians = computed(() => {
+  if (assignMode.value === "transfer" && assignTargetTicket.value?.assignee) {
+    const currentId = assignTargetTicket.value.assignee.id;
+    return technicians.value.filter((tech) => tech.id !== currentId);
+  }
+  return technicians.value;
+});
 
 async function loadTechnicians(): Promise<void> {
   try {
@@ -71,6 +81,8 @@ async function loadTickets(): Promise<void> {
       ticket_type: filters.ticket_type,
       priority: filters.priority,
       assignee_id: filters.assignee_id,
+      created_from: filters.createdRange?.[0]?.toISOString(),
+      created_to: filters.createdRange?.[1]?.toISOString(),
       keyword: filters.keyword.trim() || undefined,
       page: filters.page,
       page_size: filters.page_size,
@@ -205,6 +217,16 @@ onMounted(() => {
             />
           </el-select>
         </el-form-item>
+        <el-form-item label="创建时间">
+          <el-date-picker
+            v-model="filters.createdRange"
+            type="datetimerange"
+            range-separator="至"
+            start-placeholder="开始时间"
+            end-placeholder="结束时间"
+            style="width: 340px"
+          />
+        </el-form-item>
         <el-form-item label="关键词">
           <el-input v-model="filters.keyword" clearable placeholder="标题或描述" style="width: 170px" />
         </el-form-item>
@@ -323,7 +345,7 @@ onMounted(() => {
         <el-form-item label="目标技术人员">
           <el-select v-model="assignForm.assigneeId" placeholder="请选择技术人员" style="width: 100%">
             <el-option
-              v-for="tech in technicians"
+              v-for="tech in assignableTechnicians"
               :key="tech.id"
               :label="`${tech.username} (${tech.email})`"
               :value="tech.id"

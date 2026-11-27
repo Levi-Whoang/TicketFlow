@@ -56,6 +56,8 @@ export interface TicketListQuery {
   ticket_type?: TicketType | "";
   priority?: TicketPriority | "";
   assignee_id?: number;
+  created_from?: string;
+  created_to?: string;
   keyword?: string;
   sort_by?: "created_at" | "updated_at" | "priority";
   sort_order?: "asc" | "desc";
@@ -220,7 +222,7 @@ export const notificationsApi = {
   async list(params: {
     page?: number;
     page_size?: number;
-    unread_only?: boolean;
+    is_read?: boolean;
   } = {}): Promise<NotificationListResponse> {
     const { data } = await httpClient.get<NotificationListResponse>("/api/v1/notifications", {
       params: cleanParams(params),
@@ -328,6 +330,7 @@ export const statisticsApi = {
   },
   async technicians(params: {
     ticket_type?: TicketType | "";
+    priority?: TicketPriority | "";
     created_from?: string;
     created_to?: string;
     include_inactive?: boolean;
@@ -350,6 +353,8 @@ export const auditLogsApi = {
     ticket_id?: number;
     actor_id?: number;
     action?: string;
+    created_from?: string;
+    created_to?: string;
   } = {}): Promise<PaginatedResponse<AuditLogItem>> {
     const { data } = await httpClient.get<PaginatedResponse<AuditLogItem>>("/api/v1/audit-logs", {
       params: cleanParams(params),
